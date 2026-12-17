@@ -10,7 +10,7 @@
     "test:text": "node --experimental-strip-types scripts/sample.ts",
     "test:accuracy": "node --experimental-strip-types scripts/accuracy.ts",
     "test:formats": "node --experimental-strip-types scripts/formats-test.ts",
-    "test:stt": "node --experimental-strip-types scripts/stt-test.ts && node --experimental-strip-types scripts/stt-api-test.ts"
+    "test:stt": "node --experimental-strip-types scripts/stt-test.ts && node --experimental-strip-types scripts/stt-api-test.ts && node --experimental-strip-types scripts/tidy-test.ts"
   },
   "dependencies": {
     "@breezystack/lamejs": "^1.2.7",

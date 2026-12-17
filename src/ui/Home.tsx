@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Words } from './Words.tsx'
 import type { Doc } from '../lib/store.ts'
-import { ArrowR, Mic, Shelf, Trash, Upload } from './icons.tsx'
+import { ArrowR, Mic, Pen, Shelf, Trash, Upload } from './icons.tsx'
 
 const LINE = 'What should I read to you?'
 const ACCEPT = 'audio/*,video/*,.mp3,.m4a,.wav,.ogg,.opus,.flac,.aac,.webm,.mp4,.mov,.pdf,.docx,.pptx,.epub,.odt,.html,.htm,.txt,.md,.markdown,.doc,.ppt,text/plain,text/html,application/pdf,application/epub+zip,image/*'
@@ -39,6 +39,7 @@ export function Home(p: {
   onLink: (url: string) => void
   onFile: (f: File[]) => void
   onTranscribe: () => void
+  onSay: () => void
   onOpen: (id: string) => void
   onRemove: (id: string) => void
   onSample: () => void
@@ -88,7 +89,8 @@ export function Home(p: {
         <div className="row">
           <span className={'hint' + (!p.busy && !text.trim() && !drag ? ' hide-sm' : '')}>{p.busy ? p.busy.label : drag ? 'Drop it here' : link ? 'A link: I\'ll fetch the page and read the article' : text.trim() ? `${text.trim().split(/\s+/).length.toLocaleString()} words` : 'or drag in a file, photo or recording'}</span>
           <input ref={file} type="file" multiple accept={ACCEPT} hidden onChange={e => { const fs = Array.from(e.target.files ?? []); if (fs.length) p.onFile(fs); e.target.value = '' }} />
-          <button className="btn ghost" onClick={p.onTranscribe} aria-label="Transcribe: speak or upload audio"><Mic /> <span className="hide-sm">Transcribe</span></button>
+          <button className="btn ghost" onClick={p.onSay} aria-label="Say it: speak a message and send it"><Mic /> <span className="hide-sm">Say it</span></button>
+          <button className="btn ghost" onClick={p.onTranscribe} aria-label="Transcribe: speak or upload audio"><Pen /> <span className="hide-sm">Transcribe</span></button>
           <button className="btn ghost" onClick={() => file.current?.click()}><Upload /> Open a file</button>
           <button className="btn solid" disabled={!text.trim() || !!p.busy} onClick={go}>{link ? 'Fetch' : 'Listen'} <ArrowR /></button>
         </div>

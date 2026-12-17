@@ -42,6 +42,18 @@
   ],
   "shortcuts": [
     {
+      "name": "Say it",
+      "short_name": "Say it",
+      "description": "Speak a message and send it",
+      "url": "/#/say/go",
+      "icons": [
+        {
+          "src": "/icons/icon-192.png",
+          "sizes": "192x192"
+        }
+      ]
+    },
+    {
       "name": "Your shelf",
       "url": "/#/app",
       "icons": [

@@ -9,7 +9,7 @@ if (import.meta.env.PROD && 'serviceWorker' in navigator) addEventListener('load
 const Landing = lazy(() => import('./landing/Landing.tsx').then(m => ({ default: m.Landing })))
 
 // "#/" (or nothing) is the landing page; "#/app", "#/doc/..." and "#/transcribe" are the app.
-const isApp = () => /^#\/(app|doc|transcribe)/.test(location.hash)
+const isApp = () => /^#\/(app|doc|transcribe|say)/.test(location.hash)
 
 function Root() {
   const [app, setApp] = useState(isApp)
@@ -43,7 +43,7 @@ createRoot(document.getElementById('root')!).render(<Root />)
 const boot = document.getElementById('boot')
 if (boot) {
   const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches
-  const quick = /^#\/(app|doc|transcribe)/.test(location.hash) || reduced
+  const quick = /^#\/(app|doc|transcribe|say)/.test(location.hash) || reduced
   const cnt = boot.querySelector<HTMLElement>('.cnt'), lbl = boot.querySelector<HTMLElement>('.lbl.l')
   const t0 = performance.now(), least = quick ? 450 : 1500
   const target = () => document.querySelector<HTMLElement>('#root .lnav .logo .wm, #root .top .mark .wm')
