@@ -15,10 +15,14 @@ const MAX_CLIP_BYTES = 1_600_000
 const MAX_BYTES = 4_300_000
 
 type Seg = [number, number, string]
-type Result = { segments: Seg[]; language?: string } | { retry: number } | { error: string }
+type Result = { segments: Seg[]; language?: string } | { retry: number; fallback?: boolean } | { error: string }
 type Engine = 'groq' | 'gpu' | 'cpu'
+let timing: string[] = []
+let started = 0
 
 export async function POST(req: Request): Promise<Response> {
+  timing = []
+  started = Date.now()
   const groqKey = env.GROQ_API_KEY
   const hfToken = env.HF_TOKEN
   if (!groqKey && !hfToken) return json({ error: 'not-configured' }, 503)
@@ -26,14 +30,19 @@ export async function POST(req: Request): Promise<Response> {
   if (site && site !== 'same-origin') return json({ error: 'bad-request', detail: 'Only Listen can use this.' }, 403)
 
   let form: FormData
-  try { form = await req.formData() } catch { return json({ error: 'bad-request', detail: 'Send the audio as a form.' }, 400) }
+  const f0 = Date.now()
+  try { form = await req.formData(); timing.push(`body;dur=${Date.now() - f0}`) } catch { return json({ error: 'bad-request', detail: 'Send the audio as a form.' }, 400) }
   const clips = form.getAll('clip').filter((c): c is File => typeof c !== 'string')
-  if (!clips.length || clips.length > MAX_CLIPS) return json({ error: 'bad-request', detail: `Send 1 to ${MAX_CLIPS} clips.` }, 400)
-  if (clips.some(c => c.size < 100 || c.size > MAX_CLIP_BYTES) || clips.reduce((n, c) => n + c.size, 0) > MAX_BYTES)
+  // "long": one chunk of a file, up to 7.5 minutes of Opus, for Groq to take whole
+  const long = form.get('long') === '1'
+  if (!clips.length || clips.length > (long ? 1 : MAX_CLIPS)) return json({ error: 'bad-request', detail: `Send 1 to ${MAX_CLIPS} clips.` }, 400)
+  if (clips.some(c => c.size < 100 || c.size > (long ? MAX_BYTES : MAX_CLIP_BYTES)) || clips.reduce((n, c) => n + c.size, 0) > MAX_BYTES)
     return json({ error: 'bad-request', detail: 'Too much audio in one request.' }, 413)
   const bufs = await Promise.all(clips.map(c => c.arrayBuffer()))
-  if (!bufs.every(b => { const h = String.fromCharCode(...new Uint8Array(b, 0, 4)); return h === 'fLaC' || h === 'RIFF' }))
-    return json({ error: 'bad-request', detail: 'Send FLAC or WAV audio.' }, 400)
+  const kinds = bufs.map(b => String.fromCharCode(...new Uint8Array(b, 0, 4)))
+  if (!kinds.every(h => h === 'fLaC' || h === 'RIFF' || h === 'OggS'))
+    return json({ error: 'bad-request', detail: 'Send FLAC, WAV or Ogg Opus audio.' }, 400)
+  const ogg = kinds.map(h => h === 'OggS')
   const lang = String(form.get('language') ?? '').trim().toLowerCase()
   if (lang && !/^[a-z]{2,3}$/.test(lang)) return json({ error: 'bad-request', detail: 'Unknown language.' }, 400)
   let prompts: string[] = []
@@ -47,13 +56,15 @@ export async function POST(req: Request): Promise<Response> {
   // 1. Groq
   if (groqKey) {
     await Promise.all(clips.map(async (_, i) => {
-      const r = await groq(groqKey, bufs[i], clips[i].type || 'audio/flac', lang, prompts[i])
+      const r = await groq(groqKey, bufs[i], ogg[i] ? 'audio/ogg' : clips[i].type || 'audio/flac', lang, prompts[i])
       if ('retry' in r) retryAfter = Math.max(retryAfter, r.retry)
       else results[i] = r
     }))
   }
 
-  // 2. the Hugging Face server, for whatever Groq couldn't take
+  // 2. the Hugging Face server, for whatever Groq couldn't take. It gets FLAC in pieces of 30 s or less: Opus and
+  // long chunks go back to the app, which sends them again in that form straight away.
+  if (!groqKey || results.some(r => !r)) results.forEach((r, i) => { if (!r && (ogg[i] || long)) results[i] = { retry: long ? retryAfter || 30 : 0, fallback: true } })
   const left = results.map((r, i) => (r ? -1 : i)).filter(i => i >= 0)
   if (left.length && hfToken) {
     // with Groq out of allowance for a short while, wait for it rather than use the slow processor
@@ -77,18 +88,20 @@ export async function POST(req: Request): Promise<Response> {
 /** One clip through Groq. Waits briefly and tries again if over the per-minute limit. */
 async function groq(key: string, audio: ArrayBuffer, type: string, lang: string, prompt: string, tries = 0): Promise<Result> {
   const form = new FormData()
-  form.append('file', new Blob([audio], { type }), type.includes('wav') ? 'clip.wav' : 'clip.flac')
+  form.append('file', new Blob([audio], { type }), type.includes('wav') ? 'clip.wav' : type.includes('ogg') ? 'clip.ogg' : 'clip.flac')
   form.append('model', GROQ_MODEL)
   form.append('response_format', 'verbose_json')
   form.append('temperature', '0')
   if (lang) form.append('language', lang)
   if (prompt) form.append('prompt', prompt)
   let r: Response
+  const t0 = Date.now()
   try {
     r = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', { method: 'POST', headers: { Authorization: `Bearer ${key}` }, body: form })
   } catch {
     return tries < 1 ? groq(key, audio, type, lang, prompt, tries + 1) : { retry: 5 }
   }
+  timing.push(`groq${tries};desc="${r.status} ${r.headers.get('x-ratelimit-remaining-requests') ?? ''}";dur=${Date.now() - t0}`)
   if (r.status === 429) {
     const wait = Number(r.headers.get('retry-after')) || 20
     if (wait <= 6 && tries < 2) { await sleep(wait * 1000 + 200); return groq(key, audio, type, lang, prompt, tries + 1) }
@@ -168,5 +181,5 @@ const round = (n: number) => Math.round(n * 100) / 100
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms))
 
 function json(body: unknown, status: number): Response {
-  return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } })
+  return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'Server-Timing': [...timing, `fn;dur=${Date.now() - started}`].join(', ') } })
 }

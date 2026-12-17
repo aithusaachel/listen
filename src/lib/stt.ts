@@ -3,12 +3,13 @@
 // large-v3-turbo on the Listen server. Text comes back in order, with times, as each piece is done.
 
 import { flac } from './flac.ts'
+import { canOpus, opus } from './opus.ts'
 
 export const SR = 16000
 export type Segment = { start: number; end: number; text: string }
 
 export class SttError extends Error {
-  code: 'no-audio' | 'decode' | 'mic-denied' | 'no-mic' | 'not-configured' | 'server' | 'offline' | 'big'
+  code: 'no-audio' | 'decode' | 'mic-denied' | 'no-mic' | 'not-configured' | 'server' | 'offline' | 'big' | 'timeout' | 'asleep' | 'busy'
   constructor(code: SttError['code'], message: string = code) { super(message); this.code = code }
 }
 
@@ -204,14 +205,29 @@ export function wav(x: Float32Array): Uint8Array {
   return out
 }
 
-type Piece = { n: number; audio: Uint8Array; seconds: number; toOrig: (t: number) => number; notBefore: number; tries: number }
+/**
+ * A piece of audio on its way to be written down. `key` orders it in the transcript. Its samples are kept until
+ * it comes back, so it can be sent again in another form: a long chunk that Groq can't take right now is split
+ * into 30-second pieces for the backup server, and anything the server can't take as Opus goes again as FLAC.
+ */
+type Piece = {
+  key: number; raw: Float32Array; seconds: number; toOrig: (t: number) => number
+  notBefore: number; tries: number; long: boolean; fmt: 'opus' | 'flac'; bytes?: Uint8Array
+}
 export type Engine = 'fast' | 'slow' | ''
-export type Progress = { done: number; total: number; seconds: number; engine: Engine; waking: boolean; waitUntil: number }
+export type Progress = { done: number; total: number; seconds: number; engine: Engine; waking: boolean; waitUntil: number; wakeSince: number }
 
 const MAX_PER_REQUEST = 6
 const MAX_BYTES = 4_000_000 // under Vercel's 4.5 MB request limit
-const IN_FLIGHT = 2
-const WAKE_LIMIT = 5 * 60_000
+const IN_FLIGHT = 3
+const WAKE_LIMIT = 3 * 60_000
+// no request waits longer than this for an answer; the slow processor gets more, one piece at a time
+const TIMEOUT_FAST = 100_000
+const TIMEOUT_SLOW = 200_000
+/** Long files go to Groq in chunks of up to this long: an hour is 8 requests instead of 120. */
+export const CHUNK = 7.5 * 60
+// a long chunk waits this long for Groq's allowance before going to the backup server in small pieces instead
+const CHUNK_WAIT = 25
 
 /**
  * Sends pieces as they arrive and puts the text back in order.
@@ -219,7 +235,7 @@ const WAKE_LIMIT = 5 * 60_000
  */
 export class Transcriber {
   private queue: Piece[] = []
-  private parts: (Segment[] | undefined)[] = []
+  private parts = new Map<number, Segment[] | undefined>()
   private flying = 0
   private n = 0
   private got = 0
@@ -229,11 +245,14 @@ export class Transcriber {
   private waitUntil = 0
   private stopped = false
   private failed: SttError | null = null
+  /** pieces that hadn't come back when it stopped: `retry()` sends them again */
+  private pending: Piece[] = []
   private wakeSince = 0
   private idle: (() => void)[] = []
   private slow = false
   private soon = 0
   private timer = 0
+  private opusOk: Promise<boolean> = canOpus()
 
   private language: string
   private votes = new Map<string, number>()
@@ -253,13 +272,22 @@ export class Transcriber {
     this.addMapped(audio, t => start + original(t, map))
   }
 
-  /** A piece that's already compact; `toOrig` turns its times into times in the whole recording. */
-  addMapped(x: Float32Array, toOrig: (t: number) => number) {
-    if (this.stopped || this.failed) return
-    const n = this.n++
-    this.parts[n] = undefined
-    if (x.length < SR / 4 || !speechRegions(x).length) { this.parts[n] = []; this.got++; this.report(); this.emit(); this.settle(); return }
-    this.queue.push({ n, audio: flac(x), seconds: x.length / SR, toOrig, notBefore: 0, tries: 0 })
+  /** A piece of 30 s or less that's already compact; `toOrig` turns its times into times in the whole recording. */
+  addMapped(x: Float32Array, toOrig: (t: number) => number) { this.put(x, toOrig, false, this.n, 'opus') }
+
+  /** A long stretch of a file (up to CHUNK seconds), sent to Groq whole. */
+  addChunk(x: Float32Array, toOrig: (t: number) => number) { this.put(x, toOrig, true, this.n, 'opus') }
+
+  private put(x: Float32Array, toOrig: (t: number) => number, long: boolean, key: number, fmt: Piece['fmt']) {
+    if (this.stopped) return
+    this.n++
+    this.parts.set(key, undefined)
+    if (x.length < SR / 4 || !speechRegions(x).length) { this.parts.set(key, []); this.got++; this.report(); this.emit(); this.settle(); return }
+    const piece: Piece = { key, raw: x, seconds: x.length / SR, toOrig, notBefore: 0, tries: 0, long, fmt }
+    // still recording after a failure: keep every piece for "Try again"
+    if (this.failed) { this.pending.push(piece); this.report(); return }
+    this.queue.push(piece)
+    this.queue.sort((a, b) => a.key - b.key)
     this.report()
     // pieces added together (a whole file) go out together, several to a request
     if (!this.soon) this.soon = setTimeout(() => { this.soon = 0; this.pump() }, 0) as unknown as number
@@ -275,10 +303,25 @@ export class Transcriber {
 
   cancel() { this.stopped = true; this.queue = []; clearTimeout(this.timer); this.settle() }
 
-  segments(): Segment[] { return clean(this.parts.flatMap(p => p ?? [])) }
+  /** How many pieces are still to be written down after a failure. */
+  get left() { return this.pending.length }
+
+  /** After a failure: send what hadn't come back yet, picking up where it stopped. */
+  retry() {
+    if (!this.failed || this.stopped) return
+    this.failed = null; this.wakeSince = 0; this.waking = false; this.waitUntil = 0
+    this.queue = [...this.pending, ...this.queue].map(p => ({ ...p, tries: 0, notBefore: 0 })).sort((a, b) => a.key - b.key)
+    this.pending = []
+    this.report()
+    this.pump()
+  }
+
+  segments(): Segment[] {
+    return clean([...this.parts.entries()].sort((a, b) => a[0] - b[0]).flatMap(([, s]) => s ?? []))
+  }
 
   private report() {
-    this.onProgress({ done: this.got, total: this.n, seconds: this.seconds, engine: this.engine, waking: this.waking, waitUntil: this.waitUntil })
+    this.onProgress({ done: this.got, total: this.n, seconds: this.seconds, engine: this.engine, waking: this.waking, waitUntil: this.waitUntil, wakeSince: this.wakeSince })
   }
 
   private emit() { this.onText(this.segments()) }
@@ -288,8 +331,9 @@ export class Transcriber {
   }
 
   /** What Whisper is shown before a piece: your word list, then the end of what was said just before. */
-  private prompt(n: number): string {
-    const before = this.parts[n - 1]
+  private prompt(key: number): string {
+    let before: Segment[] | undefined, at = -Infinity
+    for (const [k, s] of this.parts) if (k < key && k > at && s?.length) { before = s; at = k }
     const tail = before?.length ? before.map(s => s.text).join(' ').split(/\s+/).slice(-30).join(' ') : ''
     const words = this.words ? this.words.slice(0, 300) : ''
     return [words, tail].filter(Boolean).join(' ').slice(-600)
@@ -304,22 +348,26 @@ export class Transcriber {
     return ''
   }
 
+  private estimate(p: Piece) { return p.bytes?.length ?? p.seconds * (p.fmt === 'opus' ? 4300 : 17000) }
+
   private pump() {
     const now = Date.now()
     while (!this.stopped && !this.failed && this.flying < IN_FLIGHT) {
       const ready = this.queue.filter(p => p.notBefore <= now)
       if (!ready.length) break
-      // on the slow processor each piece takes about as long as it lasts: one at a time so none times out
-      const max = this.slow ? 1 : MAX_PER_REQUEST
+      // a long chunk travels alone; on the slow processor, one piece at a time so none times out
+      const max = ready[0].long ? 1 : this.slow ? 1 : MAX_PER_REQUEST
       const batch: Piece[] = []
       let bytes = 0
       for (const p of ready) {
-        if (batch.length >= max || (batch.length && bytes + p.audio.length > MAX_BYTES)) break
-        batch.push(p); bytes += p.audio.length
+        if (batch.length >= max || p.long !== ready[0].long || (batch.length && bytes + this.estimate(p) > MAX_BYTES)) break
+        batch.push(p); bytes += this.estimate(p)
       }
       this.queue = this.queue.filter(p => !batch.includes(p))
       this.flying++
-      this.send(batch).finally(() => { this.flying--; this.pump(); this.settle() })
+      this.send(batch)
+        .catch(() => this.fail(new SttError('server', 'something unexpected went wrong'), batch))
+        .finally(() => { this.flying--; this.pump(); this.settle() })
     }
     // something is waiting for the free allowance to refill
     clearTimeout(this.timer)
@@ -327,65 +375,111 @@ export class Transcriber {
     if (this.queue.length && next > now) this.timer = setTimeout(() => this.pump(), next - now + 50) as unknown as number
   }
 
+  /** Opus where the browser can make it (a quarter of the size), FLAC otherwise or when asked for. */
+  private async encode(p: Piece): Promise<Uint8Array> {
+    if (p.bytes) return p.bytes
+    if (p.fmt === 'opus' && await this.opusOk) {
+      try { return (p.bytes = await opus(p.raw)) } catch { p.fmt = 'flac' }
+    } else p.fmt = 'flac'
+    return (p.bytes = flac(p.raw))
+  }
+
+  /** A long chunk that can't go whole right now: cut it at pauses into ≤30 s pieces for the backup server. */
+  private split(p: Piece) {
+    const cuts = cutPoints(p.raw)
+    this.n += cuts.length - 2 // the chunk becomes cuts.length - 1 pieces
+    this.parts.delete(p.key)
+    for (let i = 0; i + 1 < cuts.length; i++) {
+      const a = cuts[i], x = p.raw.subarray(a, cuts[i + 1]), key = p.key + (i + 1) / (cuts.length + 1)
+      this.n--; this.put(x, s => p.toOrig(a / SR + s), false, key, 'flac')
+    }
+  }
+
   private async send(batch: Piece[], tries = 0): Promise<void> {
     const form = new FormData()
     form.append('language', this.language || this.heard())
-    form.append('prompts', JSON.stringify(batch.map(p => this.prompt(p.n))))
-    batch.forEach(p => form.append('clip', new Blob([p.audio as BlobPart], { type: 'audio/flac' }), `piece-${p.n}.flac`))
+    form.append('prompts', JSON.stringify(batch.map(p => this.prompt(p.key))))
+    if (batch[0].long) form.append('long', '1')
+    for (const p of batch) {
+      const b = await this.encode(p)
+      form.append('clip', new Blob([b as BlobPart], { type: p.fmt === 'opus' ? 'audio/ogg' : 'audio/flac' }), `piece.${p.fmt === 'opus' ? 'ogg' : 'flac'}`)
+    }
+    if (this.stopped) return
     let r: Response
     try {
-      r = await fetch('/api/stt', { method: 'POST', body: form })
-    } catch {
+      r = await fetch('/api/stt', { method: 'POST', body: form, signal: AbortSignal.timeout(this.slow ? TIMEOUT_SLOW : TIMEOUT_FAST) })
+    } catch (e: any) {
       if (this.stopped) return
-      if (tries < 4) { await sleep(1500 * (tries + 1)); return this.send(batch, tries + 1) }
-      return this.fail(new SttError('offline'))
+      const timedOut = e?.name === 'TimeoutError' || e?.name === 'AbortError'
+      if (tries < (timedOut ? 1 : 4)) { await sleep(1500 * (tries + 1)); return this.send(batch, tries + 1) }
+      return this.fail(timedOut ? new SttError('timeout') : new SttError('offline'), batch)
     }
     if (this.stopped) return
     const body = await r.json().catch(() => ({} as any))
-    if (r.status === 503 && body.error === 'not-configured') return this.fail(new SttError('not-configured'))
+    if (r.status === 503 && body.error === 'not-configured') return this.fail(new SttError('not-configured'), batch)
     if (r.status === 503 || r.status === 504 || (r.status === 502 && tries < 2)) {
       // the server is asleep and starting up (a minute or two), or briefly busy
       if (!this.wakeSince) this.wakeSince = Date.now()
-      if (Date.now() - this.wakeSince > WAKE_LIMIT) return this.fail(new SttError('server', 'The speech server did not wake up.'))
+      if (Date.now() - this.wakeSince > WAKE_LIMIT) return this.fail(new SttError('asleep'), batch)
       this.waking = true; this.report()
       await sleep(r.status === 503 ? 5000 : 2000)
       return this.send(batch, r.status === 502 ? tries + 1 : tries)
     }
-    if (!r.ok) return this.fail(new SttError('server', body.detail || body.error || `HTTP ${r.status}`))
+    // the server couldn't read this form of the audio: send FLAC instead, in pieces it can take
+    if (r.status === 400 && batch.some(p => p.fmt === 'opus') && tries < 1) {
+      for (const p of batch) { p.bytes = undefined; p.fmt = 'flac' }
+      if (batch[0].long) { batch.forEach(p => this.split(p)); return this.pump() }
+      return this.send(batch, tries + 1)
+    }
+    if (!r.ok) return this.fail(new SttError('server', body.detail || body.error || `error ${r.status}`), batch)
     this.wakeSince = 0
     this.waking = false
     this.engine = body.engine === 'cpu' ? 'slow' : 'fast'
     this.slow = body.engine === 'cpu'
-    const results = (body.results ?? []) as { segments?: [number, number, string][]; retry?: number; error?: string; language?: string }[]
+    const results = (body.results ?? []) as { segments?: [number, number, string][]; retry?: number; error?: string; language?: string; fallback?: boolean }[]
     let waitUntil = 0
+    const gaveUp: Piece[] = []
     batch.forEach((p, k) => {
       const res = results[k]
       if (!res || res.retry != null || res.error) {
-        // out of free allowance everywhere for now, or one piece failed: try it again a little later
+        // a long chunk Groq can't take soon: split it for the backup server rather than wait
+        if (p.long && ((res?.retry ?? 0) > CHUNK_WAIT || p.tries >= 2)) { this.split(p); return }
+        // a small Opus piece bound for the backup server: send it again as FLAC, straight away
+        if (res?.fallback && p.fmt === 'opus') { p.fmt = 'flac'; p.bytes = undefined; this.queue.push(p); return }
+        // out of free allowance everywhere for now, or one piece failed: try it again a little later.
+        // Never skip a piece quietly: after six tries, stop and say so, keeping it for "Try again".
         p.tries++
-        if (p.tries > 6) { this.parts[p.n] = []; this.got++; return }
+        if (p.tries > 6) { gaveUp.push(p); return }
         p.notBefore = Date.now() + Math.max(2, Math.min(600, res?.retry ?? 5 * p.tries)) * 1000
         waitUntil = Math.max(waitUntil, p.notBefore)
         this.queue.push(p)
         return
       }
       if (res.language && (res.segments?.length ?? 0) > 0) this.votes.set(res.language, (this.votes.get(res.language) ?? 0) + 1)
-      this.parts[p.n] = (res.segments ?? [])
+      this.parts.set(p.key, (res.segments ?? [])
         .map(([a, b, t]) => ({ start: p.toOrig(a), end: p.toOrig(b), text: t.trim() }))
-        .filter(s => s.text)
+        .filter(s => s.text))
       this.got++
       this.seconds += p.seconds
+      p.raw = new Float32Array(0); p.bytes = undefined // done: let go of the audio
     })
-    this.queue.sort((a, b) => a.n - b.n)
+    this.queue.sort((a, b) => a.key - b.key)
     this.waitUntil = waitUntil
     this.report()
     this.emit()
+    if (gaveUp.length) this.fail(new SttError(results.some(r => r?.retry != null) ? 'busy' : 'server', results.find(r => r?.error)?.error), gaveUp)
   }
 
-  private fail(e: SttError) {
-    if (this.failed || this.stopped) return
-    this.failed = e
+  /** Stop and say why. Nothing is thrown away: the pieces in flight and in the queue wait for `retry()`. */
+  private fail(e: SttError, batch: Piece[] = []) {
+    if (this.stopped) return
+    this.pending.push(...batch, ...this.queue)
     this.queue = []
+    clearTimeout(this.timer)
+    this.waking = false; this.waitUntil = 0
+    if (this.failed) return
+    this.failed = e
+    this.report()
     this.onError(e)
     this.settle()
   }
@@ -412,9 +506,18 @@ export function clean(segs: Segment[]): Segment[] {
 export async function transcribeFile(x: Float32Array, t: Transcriber): Promise<{ kept: number }> {
   const { audio, map } = compact(x)
   const cuts = cutPoints(audio)
+  // where the browser can make Opus, long files go in chunks of up to 7.5 minutes (Groq takes those whole, so an
+  // hour is 8 requests); each chunk ends at one of the pauses found above
+  const long = audio.length > 60 * SR && await canOpus()
+  let from = 0
   for (let i = 0; i + 1 < cuts.length; i++) {
-    const a = cuts[i]
-    t.addMapped(audio.subarray(a, cuts[i + 1]), s => original(a / SR + s, map))
+    const a = cuts[i], b = cuts[i + 1]
+    if (!long) t.addMapped(audio.subarray(a, b), s => original(a / SR + s, map))
+    else if (i + 2 === cuts.length || (cuts[i + 2] - cuts[from]) / SR > CHUNK) {
+      const start = cuts[from]
+      t.addChunk(audio.subarray(start, b), s => original(start / SR + s, map))
+      from = i + 1
+    }
     // let the page breathe between pieces of a long file
     if (i % 4 === 3) await sleep(0)
   }
@@ -506,13 +609,15 @@ export class Recorder {
     const len = x.length
     let cut = 0
     if (final) cut = len
-    else if (len >= 28 * SR) cut = quietest(x, 15 * SR, 28 * SR)
-    else if (len >= 12 * SR) {
-      // a pause of at least half a second near the end
+    // words should appear while you talk: send at the first natural pause after 7 s (a breath between sentences),
+    // and never hold more than 22 s. Whisper is shown the end of what came before, so short pieces stay accurate.
+    else if (len >= 22 * SR) cut = quietest(x, 10 * SR, 22 * SR)
+    else if (len >= 7 * SR) {
+      // a pause of at least 0.4 s near the end
       const e = frames(x, len - SR, len)
       let quiet = 0
       for (let f = e.length - 1; f >= 0 && e[f] < 0.01; f--) quiet++
-      if (quiet >= 25) cut = len - Math.floor(quiet / 2) * FRAME
+      if (quiet >= 20) cut = len - Math.floor(quiet / 2) * FRAME
     }
     if (!cut) return
     const piece = x.slice(0, cut)

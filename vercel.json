@@ -8,6 +8,9 @@
     },
     "api/stt.ts": {
       "maxDuration": 300
+    },
+    "api/warm.ts": {
+      "maxDuration": 60
     }
   },
   "headers": [
@@ -32,6 +35,12 @@
           "value": "application/manifest+json"
         }
       ]
+    }
+  ],
+  "crons": [
+    {
+      "path": "/api/warm",
+      "schedule": "0 6 * * *"
     }
   ]
 }

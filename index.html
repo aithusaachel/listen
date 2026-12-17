@@ -61,6 +61,18 @@
 </style>
 </head>
 <body>
+<script>
+  // if the app's files ever fail to load (an out-of-date saved copy), clear the offline copy and reload, once
+  addEventListener('error', function (e) {
+    var t = e.target, u = t && (t.src || t.href) || ''
+    if (u.indexOf('/assets/') < 0 || sessionStorage.getItem('listen.rescued')) return
+    sessionStorage.setItem('listen.rescued', '1')
+    Promise.all([
+      navigator.serviceWorker ? navigator.serviceWorker.getRegistrations().then(function (rs) { return Promise.all(rs.map(function (r) { return r.unregister() })) }) : 0,
+      window.caches ? caches.keys().then(function (ks) { return Promise.all(ks.filter(function (k) { return k !== 'listen-share' }).map(function (k) { return caches.delete(k) })) }) : 0,
+    ]).then(function () { location.reload() }, function () { location.reload() })
+  }, true)
+</script>
 <div id="boot" aria-hidden="true"><div class="bw"><span class="b-hl"></span><span class="wm b-pale">l<span class="wm-i">ı<svg class="wm-dot" viewBox="0 0 40 24"><circle cx="6" cy="12" r="4.9"/><path class="w1" d="M12.4 5.6A9 9 0 0 1 12.4 18.4"/><path class="w2" d="M16.6 1.4A15 15 0 0 1 16.6 22.6"/></svg></span>sten</span><span class="wm b-ink">l<span class="wm-i">ı<svg class="wm-dot" viewBox="0 0 40 24"><circle cx="6" cy="12" r="4.9"/><path class="w1" d="M12.4 5.6A9 9 0 0 1 12.4 18.4"/><path class="w2" d="M16.6 1.4A15 15 0 0 1 16.6 22.6"/></svg></span>sten</span></div><p class="lbl l">Getting the voice ready</p><p class="lbl r"><span class="cnt">0</span>%</p></div>
 <div id="root"></div>
 <script type="module" src="/src/main.tsx"></script>

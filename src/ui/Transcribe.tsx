@@ -6,7 +6,7 @@ import {
 } from '../lib/stt.ts'
 import { ArrowR, Copy, Download, Mic, Pause, Play, Stop, Upload } from './icons.tsx'
 
-type Phase = 'idle' | 'opening' | 'recording' | 'working' | 'done' | 'error'
+type Phase = 'idle' | 'opening' | 'recording' | 'working' | 'done' | 'error' | 'stuck'
 const AUDIO_ACCEPT = 'audio/*,video/*,.mp3,.m4a,.wav,.ogg,.oga,.opus,.flac,.aac,.amr,.3gp,.webm,.mp4,.mov,.mkv,.wma'
 const LANG_KEY = 'listen.stt.lang'
 const WORDS_KEY = 'listen.stt.words'
@@ -19,8 +19,11 @@ const ERR: Record<SttError['code'], string> = {
   'no-mic': "I couldn't find a microphone on this device.",
   decode: "I couldn't open the sound in this file. MP3, M4A, WAV, OGG, Opus, WebM, FLAC and MP4 videos all work; some phone voice-note formats (like AMR) don't open in every browser.",
   'not-configured': "Speech-to-text isn't switched on for this copy of Listen yet.",
-  server: 'The speech server had a problem.',
-  offline: "I lost the connection. Check you're online and try again.",
+  server: 'The speech server ran into a problem',
+  offline: "I lost the internet connection, so I stopped. Check you're online, then press Try again: I'll carry on from where I stopped.",
+  timeout: "The speech server stopped answering, so I stopped waiting. Nothing is lost: press Try again and I'll carry on from where I stopped.",
+  asleep: "The speech server didn't wake up after 3 minutes. Nothing is lost: press Try again in a minute and I'll carry on from where I stopped.",
+  busy: "Both free speech engines are at their limit right now. Nothing is lost: press Try again in a few minutes and I'll carry on from where I stopped.",
   big: "That file is over 400 MB. Trim it, or save just the sound (an MP3 or M4A is far smaller than a video).",
   'no-audio': "I didn't hear any speech in that.",
 }
@@ -58,6 +61,12 @@ export function Transcribe(p: {
   titleRef.current = title
 
   useEffect(() => { localStorage.setItem(LANG_KEY, lang) }, [lang])
+  // a clock for the "waking the server" line
+  useEffect(() => {
+    if (!prog?.waking) return
+    const t = setInterval(() => setTick(x => x + 1), 1000)
+    return () => clearInterval(t)
+  }, [prog?.waking])
   useEffect(() => { localStorage.setItem(WORDS_KEY, words) }, [words])
   // a countdown while waiting for the free allowance
   useEffect(() => {
@@ -104,6 +113,23 @@ export function Transcribe(p: {
     setMedia(null)
   }
 
+  /** Everything back: save it. Something failed with pieces still to go: stop and offer to carry on. */
+  const settle = async (t: Transcriber, name: string) => {
+    if (tr.current !== t) return
+    if (t.left > 0) { setPhase('stuck'); return }
+    await finish(t, name)
+  }
+
+  const resume = async () => {
+    const t = tr.current
+    if (!t) return
+    setErr(null)
+    setPhase('working')
+    t.retry()
+    await t.finished()
+    await settle(t, titleRef.current)
+  }
+
   const finish = async (t: Transcriber, name: string) => {
     const all = t.segments()
     if (!all.length) {
@@ -134,8 +160,7 @@ export function Transcribe(p: {
     setPhase('working')
     const t = newTranscriber()
     await transcribeFile(x, t)
-    if (tr.current !== t) return
-    await finish(t, name)
+    await settle(t, name)
   }
 
   const startRecording = async () => {
@@ -159,8 +184,7 @@ export function Transcribe(p: {
     setPhase('working')
     setMedia({ url: URL.createObjectURL(blob), video: false, name: titleRef.current + '.wav', recorded: true })
     await t.finished()
-    if (tr.current !== t) return
-    await finish(t, titleRef.current)
+    await settle(t, titleRef.current)
   }
 
   const cancel = () => {
@@ -241,6 +265,18 @@ export function Transcribe(p: {
         </>
       )}
 
+      {phase === 'stuck' && (
+        <div className="stt-err" role="alert">
+          <p>{err ? ERR[err.code] + (err.detail ? ` (${err.detail}).` : err.code === 'server' ? '.' : '') : 'Something stopped the transcription.'}
+            {err?.code === 'server' ? " Nothing is lost: press Try again and I'll carry on from where I stopped." : ''}
+            {segs.length ? ` What I wrote down so far is below; ${tr.current?.left ?? 0} ${tr.current?.left === 1 ? 'piece is' : 'pieces are'} still to go.` : ''}</p>
+          <div className="stt-err-acts">
+            <button className="btn solid" onClick={resume}>Try again</button>
+            {segs.length > 0 && <button className="btn line" onClick={() => { const t = tr.current; if (t) { tr.current = null; t.cancel(); setErr(null); finish(t, titleRef.current) } }}>Keep what's written</button>}
+          </div>
+        </div>
+      )}
+
       {phase === 'error' && err && (
         <div className="stt-err">
           <p>{ERR[err.code]}{err.detail ? ` (${err.detail})` : ''}</p>
@@ -265,7 +301,7 @@ export function Transcribe(p: {
             <>
               <span className="lbl">
                 {phase === 'opening' ? 'Opening the audio…'
-                  : prog?.waking ? 'Waking the speech server (up to a minute)…'
+                  : prog?.waking && tick >= 0 ? `Waking the speech server… ${clock(Math.max(0, (Date.now() - (prog.wakeSince || Date.now())) / 1000))} (it was asleep; this takes up to 3 minutes)`
                   : prog && prog.waitUntil > Date.now() && tick >= 0 ? `Writing it down… ${pct}% · the free allowance is refilling, carrying on in ${Math.ceil((prog.waitUntil - Date.now()) / 1000)} s`
                   : prog && prog.total ? `Writing it down… ${pct}%${secs ? ` of ${clock(secs)}` : ''}${prog.engine === 'slow' ? ' (slow mode: the fast servers are busy)' : ''}`
                   : 'Writing it down…'}
@@ -277,7 +313,7 @@ export function Transcribe(p: {
           {phase !== 'recording' && <div className="busy-line"><i style={{ width: (phase === 'opening' ? 4 : Math.max(4, pct)) + '%' }} /></div>}
         </div>
       )}
-      {(phase === 'recording' || phase === 'working' || phase === 'done') && err && (
+      {(phase === 'recording' || phase === 'working' || phase === 'done') && err && err.code !== 'no-audio' && (
         <p className="stt-warn">{ERR[err.code]}{err.detail ? ` (${err.detail})` : ''} {phase === 'recording' ? "I'm still recording; press Done to keep what I have." : phase === 'done' ? 'What I wrote down before that is below.' : ''}</p>
       )}
 

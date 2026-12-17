@@ -74,5 +74,58 @@ ok(f.length < w2.length * 0.7, `flac is ${Math.round(100 * f.length / w2.length)
 const silentF = flac(new Float32Array(30 * SR))
 ok(silentF.length < 2000, '30 s of silence → ' + silentF.length + ' bytes')
 
+// ---- failures are reported, never silent, and "Try again" carries on without gaps ----
+{
+  const { Transcriber, SttError } = await import('../src/lib/stt.ts')
+  const piece = x.subarray(0, 8 * SR)
+  const reply = (n) => new Response(JSON.stringify({ engine: 'groq', results: Array.from({ length: n }, (_, k) => ({ segments: [[0, 1, 'w' + k]] })) }), { status: 200 })
+  const run = async (failWith) => {
+    let calls = 0, errs = []
+    globalThis.fetch = async (_u, init) => {
+      calls++
+      const n = init.body.getAll('clip').length
+      if (calls === 1) { if (failWith === 'timeout') { const e = new Error('t'); e.name = 'TimeoutError'; throw e } return new Response(JSON.stringify({ error: 'boom' }), { status: 500 }) }
+      if (failWith === 'timeout' && calls === 2) { const e = new Error('t'); e.name = 'TimeoutError'; throw e }
+      return reply(n)
+    }
+    const t = new Transcriber('en', '', () => {}, () => {}, e => errs.push(e.code))
+    for (let i = 0; i < 3; i++) t.addMapped(piece, s => i * 10 + s)
+    await t.finished()
+    const stuck = t.left
+    t.retry(); await t.finished()
+    return { errs, stuck, left: t.left, segs: t.segments().length }
+  }
+  const a = await run('server')
+  ok(a.errs[0] === 'server' && a.stuck === 3, 'a server error stops with a message and keeps all 3 pieces: ' + JSON.stringify(a))
+  ok(a.left === 0 && a.segs === 3, 'Try again writes down every piece, none skipped')
+  const b = await run('timeout')
+  ok(b.errs[0] === 'timeout' && b.stuck === 3, 'a server that stops answering gives a timeout message: ' + JSON.stringify(b))
+  ok(b.left === 0 && b.segs === 3, 'Try again after a timeout finishes the job')
+}
+
+// ---- long chunks: Groq takes them whole; if it can't soon, they're split into small FLAC pieces ----
+{
+  const { Transcriber } = await import('../src/lib/stt.ts')
+  const long = x.subarray(0, 95 * SR)
+  const run = async (groqBusy) => {
+    const seen = []
+    globalThis.fetch = async (_u, init) => {
+      const f = init.body, n = f.getAll('clip').length, isLong = f.get('long') === '1'
+      seen.push(isLong ? 'long' : 'small' + n)
+      if (isLong && groqBusy) return new Response(JSON.stringify({ engine: 'groq', results: [{ retry: 90, fallback: true }] }), { status: 200 })
+      return new Response(JSON.stringify({ engine: 'groq', results: Array.from({ length: n }, (_, k) => ({ segments: [[0, 1, (isLong ? 'L' : 'S') + k]] })) }), { status: 200 })
+    }
+    const t = new Transcriber('en', '', () => {}, () => {}, () => {})
+    t.addChunk(long, s => s)
+    await t.finished()
+    return { seen, segs: t.segments().map(s => s.text), total: t.total }
+  }
+  const a = await run(false)
+  ok(a.seen.length === 1 && a.seen[0] === 'long' && a.segs.length === 1, 'a long chunk goes to Groq whole, in one request: ' + JSON.stringify(a))
+  const b = await run(true)
+  ok(b.seen[0] === 'long' && b.seen.slice(1).every(s => s.startsWith('small')) && b.segs.length >= 4 && b.segs.every(s => s.startsWith('S')),
+    'when Groq is busy for long, the chunk is split into small pieces and every piece comes back: ' + JSON.stringify(b))
+}
+
 console.log(fails ? fails + ' failed' : 'all passed')
 process.exit(fails ? 1 : 0)

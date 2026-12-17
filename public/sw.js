@@ -1,6 +1,6 @@
 // Listen's offline cache. The app itself (and anything you've already heard, which lives in IndexedDB)
 // works without a connection; making new speech still needs the voice server.
-const V = 'listen-v4'
+const V = 'listen-v5'
 const SHARE = 'listen-share'
 const SHELL = ['/', '/manifest.webmanifest', '/icon.svg', '/icons/icon-192.png', '/icons/icon-512.png', '/icons/apple-touch-icon.png',
   '/samples/demo.json', '/samples/demo-0.mp3', '/samples/demo-1.mp3', '/samples/demo-2.mp3', '/samples/demo-3.mp3']
@@ -9,7 +9,15 @@ self.addEventListener('install', e => {
   e.waitUntil(caches.open(V).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()))
 })
 self.addEventListener('activate', e => {
-  e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== V && k !== SHARE).map(k => caches.delete(k)))).then(() => self.clients.claim()))
+  e.waitUntil((async () => {
+    const ks = await caches.keys()
+    // listen-v4 opened from a saved page that could point at app files a later update had removed, leaving the
+    // page stuck on its loader: reload any page it served
+    const rescue = ks.includes('listen-v4')
+    await Promise.all(ks.filter(k => k !== V && k !== SHARE).map(k => caches.delete(k)))
+    await self.clients.claim()
+    if (rescue) for (const c of await self.clients.matchAll({ type: 'window' })) c.navigate(c.url).catch(() => {})
+  })())
 })
 
 self.addEventListener('fetch', e => {
@@ -37,12 +45,13 @@ self.addEventListener('fetch', e => {
   const fonts = url.host === 'fonts.googleapis.com' || url.host === 'fonts.gstatic.com'
   if (url.origin !== location.origin && !fonts) return
 
-  // pages: open at once from the saved copy and fetch the new version in the background for next time, so the
-  // installed app never waits on the network to appear. With no saved copy yet, wait for the network.
+  // pages: always the latest from the network, so the page and its app files match. If the network is slow
+  // (over 3 s) or down, the saved copy opens instead, and its app files are in the cache with it.
   if (req.mode === 'navigate') {
     const net = fetch(req).then(r => { if (r.ok) { const c = r.clone(); caches.open(V).then(x => x.put('/', c)) } return r })
     e.waitUntil(net.catch(() => {}))
-    e.respondWith(caches.match('/').then(hit => hit || net).catch(() => caches.match('/')))
+    const slow = new Promise(res => setTimeout(res, 3000)).then(() => caches.match('/'))
+    e.respondWith(Promise.race([net.catch(() => caches.match('/')), slow.then(hit => hit || net)]).then(r => r || net))
     return
   }
   // built files have the content hash in their name, so a saved copy is always right
