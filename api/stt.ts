@@ -1,11 +1,15 @@
 // POST /api/stt  multipart: clip (FLAC or WAV files, 16 kHz mono, 30 s or less each), language (ISO code or ""),
 // prompts (JSON list, one per clip: names and terms to expect, then the words just before the clip).
 //
-// Two free engines:
-//   1. Groq's Whisper large-v3 (the full model, very fast; about 8 hours of audio a day free), when GROQ_API_KEY is set.
-//   2. Whisper large-v3-turbo on the Listen Hugging Face server (graphics card, then processor), with HF_TOKEN.
-// Each clip goes to the first engine with allowance left. A clip no engine can take right now comes back as
-// { retry: seconds } and the app sends it again later. Keys live only here.
+// Engines, tried in order; each one only if its key is set, and each clip goes to the first with allowance left:
+//   1. Groq's Whisper large-v3 (the full model, very fast; about 8 hours of audio a day free). GROQ_API_KEY
+//   2. Deepgram Nova-3 (very fast, takes a whole hour in one go; a large one-time free credit). DEEPGRAM_API_KEY
+//   3. Cloudflare Workers AI, Whisper large-v3-turbo (a few hours a day free). CF_ACCOUNT_ID + CF_API_TOKEN
+//   4. Whisper on the Listen Hugging Face server, with HF_TOKEN: its graphics card only, when any of the above is
+//      set (its processor is slow, and it's the machine that reads aloud).
+// An engine that says it's full is skipped for a while, so the next request goes straight to one that isn't.
+// A clip no engine can take right now comes back as { retry: seconds } and the app sends it again later.
+// Keys live only here.
 
 const env: Record<string, string | undefined> = (globalThis as any).process?.env ?? {}
 const SPACE = env.VOICE_SPACE_URL || 'https://achelz-listen-voice.hf.space'
@@ -16,7 +20,9 @@ const MAX_BYTES = 4_300_000
 
 type Seg = [number, number, string]
 type Result = { segments: Seg[]; language?: string } | { retry: number; fallback?: boolean } | { error: string }
-type Engine = 'groq' | 'gpu' | 'cpu'
+type Engine = 'groq' | 'deepgram' | 'cloudflare' | 'gpu' | 'cpu'
+/** engines that said they're full, and until when (per server instance) */
+const cool: Record<string, number> = {}
 let timing: string[] = []
 let started = 0
 
@@ -25,7 +31,7 @@ export async function POST(req: Request): Promise<Response> {
   started = Date.now()
   const groqKey = env.GROQ_API_KEY
   const hfToken = env.HF_TOKEN
-  if (!groqKey && !hfToken) return json({ error: 'not-configured' }, 503)
+  if (!groqKey && !hfToken && !env.DEEPGRAM_API_KEY && !(env.CF_ACCOUNT_ID && env.CF_API_TOKEN)) return json({ error: 'not-configured' }, 503)
   const site = req.headers.get('sec-fetch-site')
   if (site && site !== 'same-origin') return json({ error: 'bad-request', detail: 'Only Listen can use this.' }, 403)
 
@@ -53,35 +59,55 @@ export async function POST(req: Request): Promise<Response> {
   let engine: Engine = 'groq'
   let retryAfter = 0
 
-  // 1. Groq
-  if (groqKey) {
-    await Promise.all(clips.map(async (_, i) => {
-      const r = await groq(groqKey, bufs[i], ogg[i] ? 'audio/ogg' : clips[i].type || 'audio/flac', lang, prompts[i])
-      if ('retry' in r) retryAfter = Math.max(retryAfter, r.retry)
-      else results[i] = r
+  // 1-3. the fast cloud engines, in order
+  const dgKey = env.DEEPGRAM_API_KEY, cfAcct = env.CF_ACCOUNT_ID, cfToken = env.CF_API_TOKEN
+  const type = (i: number) => (ogg[i] ? 'audio/ogg' : clips[i].type || 'audio/flac')
+  const engines: { name: Engine; run: (i: number) => Promise<Result> }[] = []
+  if (groqKey) engines.push({ name: 'groq', run: i => groq(groqKey, bufs[i], type(i), lang, prompts[i]) })
+  if (dgKey) engines.push({ name: 'deepgram', run: i => deepgram(dgKey, bufs[i], type(i), lang) })
+  if (cfAcct && cfToken) engines.push({ name: 'cloudflare', run: i => cloudflare(cfAcct, cfToken, bufs[i], lang, prompts[i]) })
+  // a test can ask for one engine first (prefer=deepgram); the order is otherwise fixed
+  const prefer = String(form.get('prefer') ?? '')
+  engines.sort((a, b) => Number(b.name === prefer) - Number(a.name === prefer))
+  const cloud = engines.length > 0
+  for (const e of engines) {
+    const todo = results.map((r, i) => (r ? -1 : i)).filter(i => i >= 0)
+    if (!todo.length) break
+    const wait = (cool[e.name] ?? 0) - Date.now()
+    if (wait > 0) { retryAfter = retryAfter ? Math.min(retryAfter, wait / 1000) : wait / 1000; continue }
+    let gotOne = false
+    await Promise.all(todo.map(async i => {
+      const r = await e.run(i)
+      if ('retry' in r) {
+        retryAfter = retryAfter ? Math.min(retryAfter, r.retry) : r.retry
+        if (r.retry >= 20) cool[e.name] = Date.now() + r.retry * 1000
+      } else { results[i] = r; gotOne = true }
     }))
+    if (gotOne && engine === 'groq') engine = e.name
   }
 
   // 2. the Hugging Face server, for whatever Groq couldn't take. It gets FLAC in pieces of 30 s or less: Opus and
   // long chunks go back to the app, which sends them again in that form straight away.
-  if (!groqKey || results.some(r => !r)) results.forEach((r, i) => { if (!r && (ogg[i] || long)) results[i] = { retry: long ? retryAfter || 30 : 0, fallback: true } })
+  results.forEach((r, i) => { if (!r && (ogg[i] || long)) results[i] = { retry: long ? retryAfter || 30 : 0, fallback: true } })
   const left = results.map((r, i) => (r ? -1 : i)).filter(i => i >= 0)
   if (left.length && hfToken) {
-    // with Groq out of allowance for a short while, wait for it rather than use the slow processor
-    const mode = groqKey && retryAfter && retryAfter < 60 ? 'gpu' : 'auto'
+    // With Groq set up, the backup only ever uses its graphics card. Its processor is slow (an hour of audio takes
+    // an hour) and it's the same machine that reads aloud: a long file on it would stop the reading voice. When
+    // neither is free, the app waits for Groq's allowance and shows a countdown.
+    const mode = cloud ? 'gpu' : 'auto'
     const words = commonPrefix(left.map(i => prompts[i]))
     const out = await hf(hfToken, left.map(i => bufs[i]), lang, words, mode)
     if ('results' in out) {
       engine = out.device
       left.forEach((i, k) => { results[i] = out.results[k] ?? { error: 'missing' } })
-    } else if (out.status === 'waking' && !groqKey) {
+    } else if (out.status === 'waking' && !cloud) {
       return json({ error: 'waking' }, 503)
-    } else if (out.status === 'failed' && !groqKey) {
+    } else if (out.status === 'failed' && !cloud) {
       return json({ error: 'transcribe', detail: out.detail }, 502)
     }
   }
   const final = results.map(r => r ?? { retry: Math.max(5, Math.min(600, retryAfter || 20)) })
-  if (final.every(r => 'retry' in r) && !groqKey && !hfToken) return json({ error: 'not-configured' }, 503)
+  if (final.every(r => 'retry' in r) && !cloud && !hfToken) return json({ error: 'not-configured' }, 503)
   return json({ engine: results.some(r => r && 'segments' in r) ? engine : 'groq', results: final }, 200)
 }
 
@@ -121,6 +147,68 @@ async function groq(key: string, audio: ArrayBuffer, type: string, lang: string,
     segs.push([round(s.start), round(Math.max(s.start, s.end)), t])
   }
   const name = (body.language || '').toLowerCase()
+  return { segments: segs, language: /^[a-z]{2,3}$/.test(name) ? name : LANG[name] }
+}
+
+/** One clip through Deepgram Nova-3. Takes any length; returns sentences with times. */
+async function deepgram(key: string, audio: ArrayBuffer, type: string, lang: string): Promise<Result> {
+  // punctuation, but not its "smart" formatting, which writes "03:15" and "on the March 12" for what was said
+  const q = new URLSearchParams({ model: 'nova-3', smart_format: 'false', numerals: 'false', punctuate: 'true', utterances: 'true', utt_split: '1.1' })
+  if (lang) q.set('language', lang)
+  else q.set('detect_language', 'true')
+  let r: Response
+  const t0 = Date.now()
+  try {
+    r = await fetch('https://api.deepgram.com/v1/listen?' + q, { method: 'POST', headers: { Authorization: `Token ${key}`, 'Content-Type': type }, body: audio, signal: AbortSignal.timeout(150_000) })
+  } catch { return { retry: 10 } }
+  timing.push(`deepgram;desc="${r.status}";dur=${Date.now() - t0}`)
+  if (r.status === 429) return { retry: Number(r.headers.get('retry-after')) || 15 }
+  if (r.status === 401 || r.status === 402 || r.status === 403) return { retry: 3600 } // key or credit problem: skip it for an hour
+  if (r.status === 400) return { retry: 1 } // e.g. a language it doesn't do: let the next engine try
+  if (!r.ok) return { retry: 10 }
+  const body = (await r.json()) as any
+  const ch = body?.results?.channels?.[0]
+  const utts = (body?.results?.utterances ?? []) as { start: number; end: number; transcript: string; confidence?: number }[]
+  const segs: Seg[] = utts.map(u => [round(u.start), round(Math.max(u.start, u.end)), (u.transcript || '').trim()] as Seg).filter(s => s[2])
+  if (!utts.length && ch?.alternatives?.[0]?.transcript) {
+    const w = ch.alternatives[0].words ?? []
+    segs.push([round(w[0]?.start ?? 0), round(w.at(-1)?.end ?? 0), ch.alternatives[0].transcript.trim()])
+  }
+  const name = String(ch?.detected_language || lang || '').toLowerCase().split('-')[0]
+  return { segments: segs, language: /^[a-z]{2,3}$/.test(name) ? name : undefined }
+}
+
+/** One clip through Cloudflare Workers AI (Whisper large-v3-turbo). */
+async function cloudflare(acct: string, token: string, audio: ArrayBuffer, lang: string, prompt: string): Promise<Result> {
+  const B = (globalThis as any).Buffer
+  const payload: Record<string, unknown> = { audio: B.from(audio).toString('base64'), task: 'transcribe', vad_filter: true }
+  if (lang) payload.language = lang
+  if (prompt) payload.initial_prompt = prompt
+  let r: Response
+  const t0 = Date.now()
+  try {
+    r = await fetch(`https://api.cloudflare.com/client/v4/accounts/${acct}/ai/run/@cf/openai/whisper-large-v3-turbo`, {
+      method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(payload), signal: AbortSignal.timeout(150_000),
+    })
+  } catch { return { retry: 10 } }
+  timing.push(`cloudflare;desc="${r.status}";dur=${Date.now() - t0}`)
+  if (r.status === 429) return { retry: 3600 } // the day's free allowance is used up
+  if (r.status === 401 || r.status === 403) return { retry: 3600 }
+  if (!r.ok) return { retry: 10 }
+  const body = (await r.json()) as any
+  const res = body?.result
+  if (!res) return { retry: 10 }
+  const segs: Seg[] = []
+  for (const s of (res.segments ?? []) as { start: number; end: number; text: string; no_speech_prob?: number; avg_logprob?: number; compression_ratio?: number }[]) {
+    const t = (s.text || '').trim()
+    if (!t) continue
+    if ((s.no_speech_prob ?? 0) > 0.6 && (s.avg_logprob ?? 0) < -0.7) continue
+    if ((s.compression_ratio ?? 0) > 2.6) continue
+    if (JUNK.has(t.toLowerCase()) && (s.avg_logprob ?? 0) < -0.4) continue
+    segs.push([round(s.start), round(Math.max(s.start, s.end)), t])
+  }
+  if (!segs.length && res.text?.trim() && !(res.segments ?? []).length) segs.push([0, 0, res.text.trim()])
+  const name = String(res.transcription_info?.language || '').toLowerCase()
   return { segments: segs, language: /^[a-z]{2,3}$/.test(name) ? name : LANG[name] }
 }
 
