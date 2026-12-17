@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Listen</title>
+<meta name="description" content="Drop in a PDF, Word file, slides, book, web link or photo of a page and hear it read in a voice that sounds human, word by word.">
+<meta name="theme-color" content="#A3BAEE" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0D1736" media="(prefers-color-scheme: dark)">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Listen">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" crossorigin href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,100..900&family=Reenie+Beanie&family=JetBrains+Mono:wght@400;500&display=swap">
+<script>
+  // set the theme before the page paints
+  try { var t = JSON.parse(localStorage.getItem('listen.settings') || '{}').theme || 'auto';
+    document.documentElement.dataset.theme = t === 'auto' ? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : t } catch (e) {}
+</script>
+<style>
+  /* The opening. Listen reads its own name: the letters fill in under the highlighter as the page loads, exactly
+     the way the app lights the word being spoken, so the sweep is the progress bar. At the end the dot of the i
+     speaks, and the wordmark flies up into its place in the navigation. Self-contained: styles.css isn't here yet. */
+  #boot { position: fixed; inset: 0; z-index: 9999; background: #A3BAEE; color: #1B2F6E; --p: 0; transition: background-color .7s cubic-bezier(.32,.72,0,1), transform .9s cubic-bezier(.32,.72,0,1), opacity .5s; }
+  :root[data-theme='dark'] #boot { background: #15224A; color: #DCE6FF; }
+  #boot .bw { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); transform-origin: 0 0; font-size: clamp(110px, 25vw, 330px); line-height: 1; }
+  #boot .bw > .wm { display: flex; }
+  #boot .wm { display: inline-flex; align-items: baseline; font-family: 'Archivo', system-ui, sans-serif; font-weight: 800; font-stretch: 75%; letter-spacing: -.05em; line-height: 1; white-space: nowrap; }
+  #boot .wm-i { position: relative; display: inline-block; margin: 0 .035em 0 .015em; }
+  #boot .wm-dot { position: absolute; left: 50%; bottom: .655em; width: .54em; height: .324em; margin-left: -.081em; overflow: visible; }
+  #boot .wm-dot circle { fill: currentColor; }
+  #boot .wm-dot path { fill: none; stroke: currentColor; stroke-width: 3.6; stroke-linecap: round; transform-origin: 6px 12px; transform-box: view-box; }
+  /* unread letters are pale; the read ones are the same word drawn on top, uncovered left to right */
+  #boot .b-pale { opacity: .26; }
+  #boot .b-ink { position: absolute; left: 0; top: 0; clip-path: inset(-30% calc(100% - var(--p) * 1%) -10% -5%); }
+  #boot .b-hl { position: absolute; top: .36em; bottom: .12em; left: max(0%, calc(var(--p) * 1% - 22%)); width: min(22%, calc(var(--p) * 1%)); background: rgba(255, 215, 90, .78); border-radius: .05em; transition: opacity .35s; }
+  #boot .b-pale .wm-dot path, #boot .b-ink .wm-dot path { opacity: 0; }
+  #boot .lbl { position: absolute; bottom: max(26px, env(safe-area-inset-bottom)); margin: 0; font: 600 15px/1 'Archivo', system-ui, sans-serif; font-stretch: 87.5%; transition: opacity .35s; }
+  #boot .lbl.l { left: max(28px, env(safe-area-inset-left)); }
+  #boot .lbl.r { right: max(28px, env(safe-area-inset-right)); font-variant-numeric: tabular-nums; }
+  /* finished: the highlighter lifts, the dot speaks */
+  #boot.done .b-hl, #boot.done .lbl { opacity: 0; }
+  #boot.done .b-ink .w1 { animation: bwave .7s cubic-bezier(.32,.72,0,1) both; }
+  #boot.done .b-ink .w2 { animation: bwave .7s .1s cubic-bezier(.32,.72,0,1) both; }
+  @keyframes bwave { 0% { opacity: 0; scale: .4; } 60% { opacity: 1; } 100% { opacity: 1; scale: 1; } }
+  #boot.done .b-ink circle { animation: bdot .5s cubic-bezier(.34,1.56,.64,1); transform-origin: 6px 12px; transform-box: view-box; }
+  @keyframes bdot { 40% { scale: 1.35; } }
+  /* then the field clears and the wordmark flies to the nav */
+  #boot.fly { background-color: transparent; pointer-events: none; }
+  #boot.fly .b-pale { opacity: 0; transition: opacity .2s; }
+  #boot.fly .bw { transition: transform .95s cubic-bezier(.32,.72,0,1); }
+  #boot.gone { transform: translateY(-101%); }
+  @media (prefers-reduced-motion: reduce) { #boot, #boot.gone { transition: opacity .3s; transform: none; } #boot.gone { opacity: 0; } #boot.done .b-ink * { animation: none !important; } #boot .b-ink .wm-dot path { opacity: 1; } }
+  html:not(.ready) #root * { animation-play-state: paused !important; }
+</style>
+</head>
+<body>
+<div id="boot" aria-hidden="true"><div class="bw"><span class="b-hl"></span><span class="wm b-pale">l<span class="wm-i">ı<svg class="wm-dot" viewBox="0 0 40 24"><circle cx="6" cy="12" r="4.9"/><path class="w1" d="M12.4 5.6A9 9 0 0 1 12.4 18.4"/><path class="w2" d="M16.6 1.4A15 15 0 0 1 16.6 22.6"/></svg></span>sten</span><span class="wm b-ink">l<span class="wm-i">ı<svg class="wm-dot" viewBox="0 0 40 24"><circle cx="6" cy="12" r="4.9"/><path class="w1" d="M12.4 5.6A9 9 0 0 1 12.4 18.4"/><path class="w2" d="M16.6 1.4A15 15 0 0 1 16.6 22.6"/></svg></span>sten</span></div><p class="lbl l">Getting the voice ready</p><p class="lbl r"><span class="cnt">0</span>%</p></div>
+<div id="root"></div>
+<script type="module" src="/src/main.tsx"></script>
+</body>
+</html>

@@ -1,0 +1,32 @@
+{
+  "name": "listen",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1 --port 5190",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview --port 5191",
+    "test:text": "node --experimental-strip-types scripts/sample.ts",
+    "test:accuracy": "node --experimental-strip-types scripts/accuracy.ts",
+    "test:formats": "node --experimental-strip-types scripts/formats-test.ts",
+    "test:stt": "node --experimental-strip-types scripts/stt-test.ts"
+  },
+  "dependencies": {
+    "@breezystack/lamejs": "^1.2.7",
+    "@mozilla/readability": "^0.6.0",
+    "fflate": "^0.8.4",
+    "pdfjs-dist": "^6.5.438",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "tesseract.js": "^7.0.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^5.0.0",
+    "jsdom": "^29.1.1",
+    "typescript": "^5.8.0",
+    "vite": "^7.0.0"
+  }
+}
