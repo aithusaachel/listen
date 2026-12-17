@@ -2,7 +2,6 @@
 // processor); the app reaches it through /api/tts so the access token never reaches the browser.
 // Sentences are sent in batches, and every clip is cached on this device so nothing is made twice.
 
-import { Mp3Encoder } from '@breezystack/lamejs'
 import { audio as audioCache, hash, type Clip } from '../lib/store.ts'
 
 export type Voice = { id: string; name: string; note: string; accent: 'US' | 'UK' | ''; best?: boolean }
@@ -72,7 +71,7 @@ class VoiceServer extends EventTarget {
     const key = 'sil|' + ms
     let p = this.mem.get(key)
     if (!p) {
-      p = Promise.resolve({ mp3: new Blob([encodeSilence(ms) as BlobPart], { type: 'audio/mpeg' }), duration: ms / 1000 })
+      p = encodeSilence(ms).then(b => ({ mp3: new Blob([b as BlobPart], { type: 'audio/mpeg' }), duration: ms / 1000 }))
       this.mem.set(key, p)
     }
     return p
@@ -158,7 +157,8 @@ function b64(s: string): Uint8Array {
   return out
 }
 
-function encodeSilence(ms: number): Uint8Array {
+async function encodeSilence(ms: number): Promise<Uint8Array> {
+  const { Mp3Encoder } = await import('@breezystack/lamejs')
   const RATE = 24000
   const enc = new Mp3Encoder(1, RATE, 64)
   const pcm = new Int16Array(Math.round((RATE * ms) / 1000))

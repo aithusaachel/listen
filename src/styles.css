@@ -781,3 +781,13 @@ a:hover > .wm .w1, a:focus-visible > .wm .w1 { animation: wave-out 1.1s var(--ea
 a:hover > .wm .w2, a:focus-visible > .wm .w2 { animation: wave-out 1.1s .12s var(--ease) both; }
 @keyframes wave-out { 0% { opacity: 0; scale: .5; } 55% { opacity: 1; } 100% { opacity: 1; scale: 1; } }
 .mark { font-size: 34px; display: inline-flex; }
+
+/* "Adding Listen to your home screen" (Android, right after Install) */
+.installing { position: fixed; left: 50%; bottom: max(20px, env(safe-area-inset-bottom)); translate: -50% 0; z-index: 9000; width: min(460px, calc(100vw - 28px)); display: flex; align-items: flex-start; gap: 12px; padding: 16px 14px 16px 18px; border-radius: 22px; background: var(--ink); color: var(--paper); font: 500 15px/1.35 var(--ui); font-stretch: 87.5%; animation: inst-in .7s var(--ease-pop) both; transition: opacity .35s, translate .4s var(--ease); }
+.installing.out { opacity: 0; translate: -50% 20px; }
+.installing p { margin: 0; flex: 1; }
+.installing b { font-weight: 700; }
+.installing button { flex: none; width: 30px; height: 30px; margin: -4px 0 0; border: 0; border-radius: 50%; background: rgba(255, 255, 255, .14); color: inherit; font: 500 20px/1 var(--ui); cursor: pointer; }
+.installing-dot { flex: none; width: 12px; height: 12px; margin-top: 4px; border-radius: 50%; background: var(--field); animation: inst-pulse 1.2s ease-in-out infinite; }
+@keyframes inst-in { from { opacity: 0; translate: -50% 30px; } }
+@keyframes inst-pulse { 50% { box-shadow: 0 0 0 7px rgba(163, 186, 238, .25); } }

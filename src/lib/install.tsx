@@ -9,7 +9,21 @@ const subs = new Set<() => void>()
 const ping = () => subs.forEach(f => f())
 
 addEventListener('beforeinstallprompt', e => { e.preventDefault(); deferred = e as Prompt; ping() })
-addEventListener('appinstalled', () => { deferred = null; ping() })
+addEventListener('appinstalled', () => { deferred = null; ping(); installing() })
+
+// On Android, Chrome builds a real app on Google's servers after "Install", and the icon can take a minute or two
+// to appear. Nothing on our side can speed that up, so at least say what's happening instead of leaving silence.
+function installing() {
+  if (!/android/i.test(navigator.userAgent)) return
+  const el = document.createElement('div')
+  el.className = 'installing'
+  el.setAttribute('role', 'status')
+  el.innerHTML = '<i class="installing-dot"></i><p><b>Adding Listen to your home screen.</b> Android takes a minute or two to build the app. You can keep using it here meanwhile.</p><button aria-label="Close">×</button>'
+  const close = () => { el.classList.add('out'); setTimeout(() => el.remove(), 400) }
+  el.querySelector('button')!.addEventListener('click', close)
+  document.body.append(el)
+  setTimeout(close, 14000)
+}
 
 export const standalone = () => matchMedia('(display-mode: standalone)').matches || (navigator as Navigator & { standalone?: boolean }).standalone === true
 const ios = () => /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)

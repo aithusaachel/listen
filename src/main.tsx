@@ -48,7 +48,10 @@ if (boot) {
   const t0 = performance.now(), least = quick ? 450 : 1500
   const target = () => document.querySelector<HTMLElement>('#root .lnav .logo .wm, #root .top .mark .wm')
   let ready = false, shown = 0
-  const fonts = (document.fonts?.ready ?? Promise.resolve()).then(() => new Promise(r => setTimeout(r, 60)))
+  // the font stylesheet loads without blocking the page: wait for it, then for the wordmark's face itself
+  const sheet = document.querySelector<HTMLLinkElement>('link[rel=stylesheet][href*="fonts.googleapis"]')
+  const sheetIn = new Promise<void>(r => { if (!sheet || sheet.media === 'all') r(); else { sheet.addEventListener('load', () => r()); sheet.addEventListener('error', () => r()) } })
+  const fonts = sheetIn.then(() => document.fonts?.load('800 100px Archivo').catch(() => null)).then(() => document.fonts?.ready).then(() => new Promise(r => setTimeout(r, 60)))
   const screen = new Promise<void>(r => { const f = () => (target() ? r() : setTimeout(f, 50)); f() })
   Promise.race([Promise.all([fonts, screen]), new Promise(r => setTimeout(r, 4000))]).then(() => { ready = true })
   const finish = () => {

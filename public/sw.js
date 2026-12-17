@@ -1,6 +1,6 @@
 // Listen's offline cache. The app itself (and anything you've already heard, which lives in IndexedDB)
 // works without a connection; making new speech still needs the voice server.
-const V = 'listen-v3'
+const V = 'listen-v4'
 const SHARE = 'listen-share'
 const SHELL = ['/', '/manifest.webmanifest', '/icon.svg', '/icons/icon-192.png', '/icons/icon-512.png', '/icons/apple-touch-icon.png',
   '/samples/demo.json', '/samples/demo-0.mp3', '/samples/demo-1.mp3', '/samples/demo-2.mp3', '/samples/demo-3.mp3']
@@ -37,9 +37,12 @@ self.addEventListener('fetch', e => {
   const fonts = url.host === 'fonts.googleapis.com' || url.host === 'fonts.gstatic.com'
   if (url.origin !== location.origin && !fonts) return
 
-  // pages: fresh when online, the saved copy when not
+  // pages: open at once from the saved copy and fetch the new version in the background for next time, so the
+  // installed app never waits on the network to appear. With no saved copy yet, wait for the network.
   if (req.mode === 'navigate') {
-    e.respondWith(fetch(req).then(r => { const c = r.clone(); caches.open(V).then(x => x.put('/', c)); return r }).catch(() => caches.match('/')))
+    const net = fetch(req).then(r => { if (r.ok) { const c = r.clone(); caches.open(V).then(x => x.put('/', c)) } return r })
+    e.waitUntil(net.catch(() => {}))
+    e.respondWith(caches.match('/').then(hit => hit || net).catch(() => caches.match('/')))
     return
   }
   // built files have the content hash in their name, so a saved copy is always right
