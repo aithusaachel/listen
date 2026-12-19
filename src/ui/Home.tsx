@@ -89,9 +89,9 @@ export function Home(p: {
         <div className="row">
           <span className={'hint' + (!p.busy && !text.trim() && !drag ? ' hide-sm' : '')}>{p.busy ? p.busy.label : drag ? 'Drop it here' : link ? 'A link: I\'ll fetch the page and read the article' : text.trim() ? `${text.trim().split(/\s+/).length.toLocaleString()} words` : 'or drag in a file, photo or recording'}</span>
           <input ref={file} type="file" multiple accept={ACCEPT} hidden onChange={e => { const fs = Array.from(e.target.files ?? []); if (fs.length) p.onFile(fs); e.target.value = '' }} />
-          <button className="btn ghost" onClick={p.onSay} aria-label="Say it: speak a message and send it"><Mic /> <span className="hide-sm">Say it</span></button>
-          <button className="btn ghost" onClick={p.onTranscribe} aria-label="Transcribe: speak or upload audio"><Pen /> <span className="hide-sm">Transcribe</span></button>
-          <button className="btn ghost" onClick={() => file.current?.click()}><Upload /> Open a file</button>
+          <button className="btn ghost" onClick={p.onSay} title="Say it" aria-label="Say it: speak a message and send it"><Mic /> <span className="hide-sm">Say it</span></button>
+          <button className="btn ghost" onClick={p.onTranscribe} title="Transcribe" aria-label="Transcribe: speak or upload audio"><Pen /> <span className="hide-sm">Transcribe</span></button>
+          <button className="btn ghost" onClick={() => file.current?.click()} title="Open a file" aria-label="Open a file"><Upload /> <span className="lbl">Open a file</span></button>
           <button className="btn solid" disabled={!text.trim() || !!p.busy} onClick={go}>{link ? 'Fetch' : 'Listen'} <ArrowR /></button>
         </div>
       </section>
@@ -119,7 +119,7 @@ export function Home(p: {
                   <div className="prog" aria-label={`${Math.round(frac * 100)}% listened`}><i style={{ width: frac * 100 + '%' }} /></div>
                   <span className="meta">
                     <span>{frac >= 0.995 ? 'Finished' : frac > 0 ? `${Math.round(frac * 100)}% · ${ago(d.opened)}` : `${KIND[d.source] ?? 'Pasted'} · ${ago(d.created)}`}</span>
-                    <button className="ib" style={{ width: 28, height: 28, marginTop: -6 }} aria-label={'Remove ' + d.title}
+                    <button className="ib del" aria-label={'Remove ' + d.title}
                       onClick={e => { e.stopPropagation(); p.onRemove(d.id) }}><Trash width={16} height={16} /></button>
                   </span>
                 </div>
