@@ -29,7 +29,7 @@ impl Form {
         self.body.extend(format!("--{}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{v}\r\n", self.boundary).bytes());
     }
     fn file(&mut self, name: &str, data: &[u8]) {
-        self.body.extend(format!("--{}\r\nContent-Disposition: form-data; name=\"{name}\"; filename=\"clip.flac\"\r\nContent-Type: audio/flac\r\n\r\n", self.boundary).bytes());
+        self.body.extend(format!("--{}\r\nContent-Disposition: form-data; name=\"{name}\"; filename=\"clip.ogg\"\r\nContent-Type: audio/ogg\r\n\r\n", self.boundary).bytes());
         self.body.extend_from_slice(data);
         self.body.extend(b"\r\n");
     }
@@ -48,10 +48,10 @@ impl Form {
 }
 
 /// A piece cut off while you were still talking: just the words.
-pub fn piece(server: &str, flac: &[u8], language: &str, words: &str) -> Result<String, String> {
+pub fn piece(server: &str, audio: &[u8], language: &str, words: &str) -> Result<String, String> {
     for _ in 0..3 {
         let mut f = Form::new();
-        f.file("clip", flac);
+        f.file("clip", audio);
         f.text("language", language);
         f.text("prompts", &serde_json::json!([words]).to_string());
         let v = f.send(&format!("{server}/api/stt"))?;
@@ -66,10 +66,10 @@ pub fn piece(server: &str, flac: &[u8], language: &str, words: &str) -> Result<S
 }
 
 /// The last piece plus what came before, transcribed and tidied in one trip.
-pub fn dictate(server: &str, flac: Option<&[u8]>, before: &str, words: &str, language: &str, mode: &str) -> Result<String, String> {
+pub fn dictate(server: &str, audio: Option<&[u8]>, before: &str, words: &str, language: &str, mode: &str) -> Result<String, String> {
     for _ in 0..3 {
         let mut f = Form::new();
-        if let Some(b) = flac { f.file("clip", b); }
+        if let Some(b) = audio { f.file("clip", b); }
         f.text("before", before);
         f.text("words", words);
         f.text("language", language);

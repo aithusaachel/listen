@@ -28,7 +28,7 @@ export async function POST(req: Request): Promise<Response> {
   let said = ''
   if (clip && typeof clip !== 'string') {
     const f = new FormData()
-    f.append('clip', clip, 'clip.flac')
+    f.append('clip', clip, (clip as File).name || 'clip.ogg')
     f.append('language', language)
     // the word list first, then the last words said, so names and the flow carry over
     const tail = before.split(/\s+/).slice(-30).join(' ')

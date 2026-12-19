@@ -22,9 +22,9 @@ use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 
 const TAP: Duration = Duration::from_millis(280);
 const DOUBLE: Duration = Duration::from_millis(420);
-/// while you keep talking, a piece is sent at a pause after this long, so little is left at the end
-const PIECE_AFTER: usize = audio::RATE * 18;
-const PIECE_MAX: usize = audio::RATE * 28;
+/// while you keep talking, a piece is sent at each pause after this long, so only the last few seconds are left at the end
+const PIECE_AFTER: usize = audio::RATE * 4;
+const PIECE_MAX: usize = audio::RATE * 15;
 
 enum Ui { Key(KeyEv), Menu(MenuId), Done(Result<String, String>) }
 
@@ -56,6 +56,9 @@ struct Menus {
 }
 
 fn main() {
+    // listen --try speech.wav result.txt : the real pipeline on a recording, for testing
+    let args: Vec<String> = std::env::args().collect();
+    if args.len() >= 4 && args[1] == "--try" { return try_file(&args[2], &args[3]); }
     #[cfg(windows)]
     if !test_mode() && install::maybe_move() { return; }
     // only one Listen at a time
@@ -211,7 +214,7 @@ fn cut_piece(s: &mut Session, cfg: &Config, force: bool) {
     let len = all.len();
     if len < s.cut { s.cut = 0; }
     let n = len - s.cut;
-    if !force && (n < PIECE_AFTER || (n < PIECE_MAX && !audio::ends_in_pause(&all[s.cut..], 350))) { return; }
+    if !force && (n < PIECE_AFTER || (n < PIECE_MAX && !audio::ends_in_pause(&all[s.cut..], 300))) { return; }
     let chunk = all[s.cut..].to_vec();
     drop(all);
     s.cut = len;
@@ -219,7 +222,7 @@ fn cut_piece(s: &mut Session, cfg: &Config, force: bool) {
     s.pieces.push(std::thread::spawn(move || {
         let clean = audio::prepare(&chunk);
         if clean.is_empty() || !audio::has_speech(&chunk) { return Ok(String::new()); }
-        net::piece(&server, &audio::flac(&clean), &lang, &words)
+        net::piece(&server, &audio::encode(&clean), &lang, &words)
     }));
 }
 
@@ -236,8 +239,8 @@ fn finish(session: &mut Option<Session>, cfg: &Config, proxy: &tao::event_loop::
             let mut before = vec![];
             for p in pieces { let t = p.join().map_err(|_| "Something went wrong".to_string())??; if !t.is_empty() { before.push(t); } }
             let clean = audio::prepare(rest);
-            let clip = if test_mode() && !rest.is_empty() { Some(audio::flac(rest)) }
-                else if !clean.is_empty() && audio::has_speech(rest) { Some(audio::flac(&clean)) } else { None };
+            let clip = if test_mode() && !rest.is_empty() { Some(audio::encode(rest)) }
+                else if !clean.is_empty() && audio::has_speech(rest) { Some(audio::encode(&clean)) } else { None };
             if clip.is_none() && before.is_empty() { return Ok(String::new()); }
             net::dictate(&server, clip.as_deref(), &before.join(" "), &words, &lang, &mode)
         })();
@@ -358,4 +361,48 @@ mod install {
     impl Same for std::path::Path {
         fn eq_ignore_ascii_case_path(&self, o: &std::path::Path) -> bool { self.to_string_lossy().eq_ignore_ascii_case(&o.to_string_lossy()) }
     }
+}
+
+/// Runs a 16-bit WAV through exactly what a live dictation does, as if spoken in real time: pieces go off at
+/// pauses while "talking", and the clock starts when the recording ends (when you'd let go of the key).
+fn try_file(wav: &str, out: &str) {
+    let cfg = Config::load();
+    let b = std::fs::read(wav).expect("read wav");
+    let ch = u16::from_le_bytes([b[22], b[23]]) as usize;
+    let sr = u32::from_le_bytes([b[24], b[25], b[26], b[27]]) as f64;
+    let data = b.windows(4).position(|w| w == b"data").expect("data") + 8;
+    let pcm: Vec<f32> = b[data..].chunks_exact(2 * ch).map(|f| i16::from_le_bytes([f[0], f[1]]) as f32 / 32768.0).collect();
+    let step = audio::RATE as f64 / sr;
+    let s16: Vec<f32> = (0..(pcm.len() as f64 * step) as usize).map(|i| pcm[((i as f64 / step) as usize).min(pcm.len() - 1)]).collect();
+    let words = config::words();
+    let t0 = Instant::now();
+    let mut pieces = vec![];
+    let mut cut = 0;
+    let mut sent = 0usize;
+    // play it in at real speed, 100 ms at a time, cutting pieces the way the live app does
+    for end in (audio::RATE / 10..=s16.len()).step_by(audio::RATE / 10) {
+        let target = Duration::from_secs_f64(end as f64 / audio::RATE as f64);
+        if let Some(w) = target.checked_sub(t0.elapsed()) { std::thread::sleep(w); }
+        let n = end - cut;
+        if n >= PIECE_AFTER && (n >= PIECE_MAX || audio::ends_in_pause(&s16[cut..end], 300)) {
+            let chunk = audio::encode(&audio::prepare(&s16[cut..end]));
+            sent += chunk.len();
+            let (server, lang, w) = (cfg.server.clone(), cfg.language.clone(), words.clone());
+            pieces.push(std::thread::spawn(move || net::piece(&server, &chunk, &lang, &w)));
+            cut = end;
+        }
+    }
+    let released = Instant::now();
+    let mut before = vec![];
+    for p in pieces { if let Ok(Ok(t)) = p.join() { before.push(t); } }
+    let rest = audio::prepare(&s16[cut..]);
+    let clip = if rest.is_empty() { None } else { Some(audio::encode(&rest)) };
+    sent += clip.as_ref().map_or(0, |c| c.len());
+    let r = net::dictate(&cfg.server, clip.as_deref(), &before.join(" "), &words, &cfg.language, &cfg.mode);
+    let report = format!("audio {:.1} s, {} pieces while talking, {} KB sent in all
+after letting go: {} ms
+{:?}
+",
+        s16.len() as f64 / audio::RATE as f64, before.len(), sent / 1024, released.elapsed().as_millis(), r);
+    let _ = std::fs::write(out, report);
 }

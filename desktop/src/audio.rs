@@ -151,15 +151,34 @@ pub fn prepare(s: &[f32]) -> Vec<f32> {
     out
 }
 
-/// Lossless FLAC, 16-bit, 16 kHz mono.
-pub fn flac(s: &[f32]) -> Vec<u8> {
-    use flacenc::component::BitRepr;
-    use flacenc::error::Verify;
-    let pcm: Vec<i32> = s.iter().map(|x| (x.clamp(-1.0, 1.0) * 32767.0) as i32).collect();
-    let config = flacenc::config::Encoder::default().into_verified().expect("flac config");
-    let source = flacenc::source::MemSource::from_samples(&pcm, 1, 16, RATE);
-    let stream = flacenc::encode_with_fixed_block_size(&config, source, config.block_size).expect("flac encode");
-    let mut sink = flacenc::bitsink::ByteSink::new();
-    stream.write(&mut sink).expect("flac write");
-    sink.as_slice().to_vec()
+/// Ogg Opus at 24 kbit/s, the voice-call codec: about a seventh the size of FLAC, and Whisper hears it just as well.
+pub fn encode(s: &[f32]) -> Vec<u8> {
+    use ogg::writing::{PacketWriteEndInfo as End, PacketWriter};
+    const FR: usize = RATE / 50; // 20 ms frames
+    let mut enc = opus::Encoder::new(RATE as u32, opus::Channels::Mono, opus::Application::Voip).expect("opus");
+    let _ = enc.set_bitrate(opus::Bitrate::Bits(24_000));
+    let pre = enc.get_lookahead().unwrap_or(312) as u16 * 3; // in 48 kHz samples
+    let serial = 0x4C49_5354;
+    let mut w = PacketWriter::new(Vec::with_capacity(s.len() / 8));
+    let mut head = b"OpusHead".to_vec();
+    head.extend([1, 1]);
+    head.extend(pre.to_le_bytes());
+    head.extend((RATE as u32).to_le_bytes());
+    head.extend([0, 0, 0]);
+    let _ = w.write_packet(head, serial, End::EndPage, 0);
+    let mut tags = b"OpusTags".to_vec();
+    tags.extend(6u32.to_le_bytes());
+    tags.extend(b"listen");
+    tags.extend(0u32.to_le_bytes());
+    let _ = w.write_packet(tags, serial, End::EndPage, 0);
+    let frames = s.len().div_ceil(FR).max(1);
+    for i in 0..frames {
+        let mut f = s[i * FR..((i + 1) * FR).min(s.len())].to_vec();
+        f.resize(FR, 0.0);
+        let pkt = enc.encode_vec_float(&f, 1500).unwrap_or_default();
+        let gp = pre as u64 + ((i + 1) * FR * 3) as u64;
+        let end = if i + 1 == frames { End::EndStream } else if i % 50 == 49 { End::EndPage } else { End::NormalPacket };
+        let _ = w.write_packet(pkt, serial, end, gp);
+    }
+    w.into_inner()
 }
