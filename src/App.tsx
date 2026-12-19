@@ -372,7 +372,7 @@ export default function App() {
   if (route.view === 'home') {
     body = (
       <>
-        {top(<><a className="mark" href="#/" aria-label="Listen, about"><Logo /></a><span className="sp" /><InstallButton className="btn-install" /></>)}
+        {top(<><a className="mark" href="#/" aria-label="Listen, about"><Logo /></a><span className="sp" /><a className="btn-install btn-laptop" href="#/desktop"><Download /> Laptop app</a><InstallButton className="btn-install" /></>)}
         {fail ? (
           <div className="state">
             <BlankPage />

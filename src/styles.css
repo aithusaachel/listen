@@ -979,3 +979,7 @@ a:hover > .wm .w2, a:focus-visible > .wm .w2 { animation: wave-out 1.1s .12s var
 .desk-steps code { font: 500 15px/1 var(--mono); background: var(--paper-2); padding: 2px 6px; border-radius: 6px; }
 .desk-link { display: inline-block; margin-top: 16px; font: 600 15px/1.35 var(--ui); color: var(--ink); text-decoration: underline; text-decoration-color: var(--tone); text-underline-offset: 4px; }
 @media (max-width: 760px) { .desk-dl .pill { padding: 0 20px; font-size: 18px; height: 52px; } .desk-dl .round { width: 52px; height: 52px; } }
+.btn-laptop { text-decoration: none; color: var(--ink); margin-right: 6px; }
+.btn-laptop svg { width: 16px; height: 16px; }
+/* a laptop app: phones keep the line under the headline instead */
+@media (max-width: 760px), (pointer: coarse) and (max-width: 1024px) { .btn-laptop { display: none; } }

@@ -297,3 +297,8 @@
 @media (min-width: 1001px) { .lhero { padding-bottom: calc(var(--band) * .62 + 8px); } }
 @media (max-height: 500px) and (orientation: landscape) { .lhero { padding-bottom: calc(var(--band) * .62 + 8px); } }
 .logo { display: inline-flex; align-items: center; min-height: 40px; }
+/* the laptop app, from the hero and the transcribe section */
+.hero-laptop { display: inline-block; margin-top: 16px; font: 600 15px/1.35 var(--ui); color: var(--ink); text-decoration: underline; text-decoration-color: #fff; text-decoration-thickness: 2px; text-underline-offset: 4px; max-width: 30em; }
+.hero-laptop:hover { text-decoration-color: var(--ink); }
+.write-acts { display: flex; flex-wrap: wrap; gap: 12px; }
+.duo.light .round, .duo.light .pill { background: var(--field); color: var(--ink); }

@@ -230,6 +230,7 @@ export function Landing() {
           <a href="#why" onClick={jump('why')}>Why it's better</a>
           <a href="#write" onClick={jump('write')}>Transcribe</a>
           <a href="#voices" onClick={jump('voices')}>Voices</a>
+          <a href="#/desktop">For laptops</a>
         </nav>
         <InstallButton className="chip-btn" label="Get the app" />
         <a className="duo" href={OPEN}><span className="round">↗</span><span className="pill">Open Listen</span></a>
@@ -254,6 +255,7 @@ export function Landing() {
           <svg className="squiggle" viewBox="0 0 200 20" fill="none" aria-hidden><path d="M4 12c20-8 34 6 54-2s26-6 40 2 22-8 40-3c10 3 20 1 26-3" /></svg>
           <a className="duo big" href={OPEN}><span className="round">↗</span><span className="pill">Start listening</span></a>
           <p className="hero-fine">Free · no account · your files stay on your device</p>
+          <a className="hero-laptop" href="#/desktop">On a laptop? Get the app: hold a key, speak, and it types for you in any app →</a>
         </div>
       </section>
 
@@ -310,7 +312,10 @@ export function Landing() {
           </article>
           <div className="write-copy" data-in>
             <p>A lecture, a meeting, a voice note or a video. Listen writes down every word with times, in more than thirty languages, and can read it back to you.</p>
-            <a className="duo" href="#/transcribe"><span className="round">↗</span><span className="pill">Try transcribing</span></a>
+            <div className="write-acts">
+              <a className="duo" href="#/transcribe"><span className="round">↗</span><span className="pill">Try transcribing</span></a>
+              <a className="duo light" href="#/desktop"><span className="round">↓</span><span className="pill">Type by voice on your laptop</span></a>
+            </div>
           </div>
         </div>
       </section>
