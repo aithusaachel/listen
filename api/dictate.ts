@@ -1,0 +1,68 @@
+// POST /api/dictate  multipart: clip (FLAC/WAV, 16 kHz mono, 30 s or less; optional), before (text of earlier pieces,
+// already transcribed while the person was still talking), words (names and terms to expect), language, mode
+// → { text, said, ms } | { retry } | { error }
+// One round trip for the desktop app: the last piece of speech is transcribed, joined to what came before, and
+// tidied into the text the person would have typed. GET answers at once, so the app can open the connection
+// (and wake the function) while the person is still speaking.
+
+import { POST as stt } from './stt.js'
+import { POST as tidy } from './tidy.js'
+
+type Mode = 'said' | 'tidy' | 'shorter' | 'warmer' | 'formal'
+
+export async function GET(): Promise<Response> {
+  return json({ ok: true }, 200)
+}
+
+export async function POST(req: Request): Promise<Response> {
+  const t0 = Date.now()
+  let form: FormData
+  try { form = await req.formData() } catch { return json({ error: 'Send the audio as a form.' }, 400) }
+  const before = String(form.get('before') ?? '').trim().slice(0, 20000)
+  const words = String(form.get('words') ?? '').replace(/\s+/g, ' ').trim().slice(0, 400)
+  const language = String(form.get('language') ?? '').trim().toLowerCase()
+  const m = String(form.get('mode') ?? 'tidy') as Mode
+  const mode: Mode = ['said', 'tidy', 'shorter', 'warmer', 'formal'].includes(m) ? m : 'tidy'
+  const clip = form.get('clip')
+
+  let said = ''
+  if (clip && typeof clip !== 'string') {
+    const f = new FormData()
+    f.append('clip', clip, 'clip.flac')
+    f.append('language', language)
+    // the word list first, then the last words said, so names and the flow carry over
+    const tail = before.split(/\s+/).slice(-30).join(' ')
+    f.append('prompts', JSON.stringify([[words, tail].filter(Boolean).join('. ')]))
+    const r = await stt(new Request('http://local/api/stt', { method: 'POST', body: f }))
+    const out = (await r.json()) as { results?: ({ segments?: [number, number, string][] } | { retry: number } | { error: string })[]; error?: string; detail?: string }
+    if (!r.ok || !out.results) return json({ error: out.detail || out.error || 'transcribe' }, r.status || 502)
+    const res = out.results[0]
+    if (res && 'retry' in res) return json({ retry: res.retry }, 200)
+    if (!res || !('segments' in res)) return json({ error: 'transcribe' }, 502)
+    said = (res.segments ?? []).map(s => s[2]).join(' ').replace(/\s+/g, ' ').trim()
+  }
+  const all = [before, said].filter(Boolean).join(' ').trim()
+  const t1 = Date.now()
+  if (!all) return json({ text: '', said: '', ms: { stt: t1 - t0, tidy: 0 } }, 200)
+  if (mode === 'said') return json({ text: tidyFinish(all), said: all, ms: { stt: t1 - t0, tidy: 0 } }, 200)
+
+  const r = await tidy(new Request('http://local/api/tidy', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: all, mode }),
+  }))
+  const out = (await r.json().catch(() => ({}))) as { text?: string }
+  // if the tidy-up is busy, the words as said are still better than nothing
+  const text = r.ok && typeof out.text === 'string' ? out.text : tidyFinish(all)
+  return json({ text, said: all, ms: { stt: t1 - t0, tidy: Date.now() - t1 } }, 200)
+}
+
+/** The words as said, with a capital at the start and a full stop at the end. */
+function tidyFinish(t: string): string {
+  t = t.trim()
+  if (!t) return t
+  t = t[0].toUpperCase() + t.slice(1)
+  return /[.!?…]$/.test(t) ? t : t + '.'
+}
+
+function json(body: unknown, status: number): Response {
+  return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } })
+}

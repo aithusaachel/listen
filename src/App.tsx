@@ -1,5 +1,6 @@
 import { flushSync } from 'react-dom'
 import { Say } from './ui/Say.tsx'
+import { Desktop } from './ui/Desktop.tsx'
 import { Logo } from './ui/Logo.tsx'
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import { docs as store, loadSettings, saveSettings, uid, type Doc, type Settings as S } from './lib/store.ts'
@@ -38,14 +39,15 @@ Some things I read the way you'd say them:
 If I get something wrong, open Check text and fix it, or add the word to your pronunciations in Voice settings.
 `
 
-type Route = { view: 'home' } | { view: 'stt' } | { view: 'say' } | { view: 'doc'; id: string; tab: 'listen' | 'check' }
+type Route = { view: 'home' } | { view: 'stt' } | { view: 'say' } | { view: 'desktop' } | { view: 'doc'; id: string; tab: 'listen' | 'check' }
 const parseRoute = (): Route => {
   if (/^#\/transcribe/.test(location.hash)) return { view: 'stt' }
   if (/^#\/say/.test(location.hash)) return { view: 'say' }
+  if (/^#\/desktop/.test(location.hash)) return { view: 'desktop' }
   const m = location.hash.match(/^#\/doc\/([\w-]+)(\/check)?/)
   return m ? { view: 'doc', id: m[1], tab: m[2] ? 'check' : 'listen' } : { view: 'home' }
 }
-const go = (r: Route) => { location.hash = r.view === 'home' ? '#/app' : r.view === 'stt' ? '#/transcribe' : r.view === 'say' ? '#/say' : `#/doc/${r.id}${r.tab === 'check' ? '/check' : ''}` }
+const go = (r: Route) => { location.hash = r.view === 'home' ? '#/app' : r.view === 'stt' ? '#/transcribe' : r.view === 'say' ? '#/say' : r.view === 'desktop' ? '#/desktop' : `#/doc/${r.id}${r.tab === 'check' ? '/check' : ''}` }
 
 type Notice = { text: string; actions?: { label: string; run: () => void }[]; sticky?: boolean }
 type PdfFail = { code: string; message: string; name: string }
@@ -388,6 +390,13 @@ export default function App() {
       <>
         {top(<><button className="ib" onClick={() => go({ view: 'home' })} aria-label="Back"><Arrow /></button><span className="ttl">Say it</span><span className="sp" /></>)}
         <Say />
+      </>
+    )
+  } else if (route.view === 'desktop') {
+    body = (
+      <>
+        {top(<><button className="ib" onClick={() => go({ view: 'home' })} aria-label="Back"><Arrow /></button><span className="ttl">For your laptop</span><span className="sp" /></>)}
+        <Desktop />
       </>
     )
   } else if (route.view === 'stt') {

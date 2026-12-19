@@ -1,0 +1,166 @@
+//! The microphone: opened only while you hold the key, turned into 16 kHz mono (what Whisper hears),
+//! then trimmed of silence and packed as lossless FLAC (about half the size of WAV) before sending.
+
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
+
+pub const RATE: usize = 16_000;
+
+pub struct Rec {
+    pub samples: Arc<Mutex<Vec<f32>>>,
+    pub level: Arc<AtomicU32>,
+    stop: Option<mpsc::Sender<()>>,
+}
+
+impl Rec {
+    pub fn level(&self) -> f32 { f32::from_bits(self.level.load(Ordering::Relaxed)) }
+    pub fn len(&self) -> usize { self.samples.lock().unwrap().len() }
+    pub fn clear(&self) { self.samples.lock().unwrap().clear(); }
+    /// Stops the microphone and hands back everything heard.
+    pub fn finish(mut self) -> Vec<f32> {
+        if let Some(s) = self.stop.take() { let _ = s.send(()); }
+        std::mem::take(&mut *self.samples.lock().unwrap())
+    }
+}
+
+impl Drop for Rec {
+    fn drop(&mut self) { if let Some(s) = self.stop.take() { let _ = s.send(()); } }
+}
+
+pub fn start() -> Result<Rec, String> {
+    let samples = Arc::new(Mutex::new(Vec::with_capacity(RATE * 30)));
+    let level = Arc::new(AtomicU32::new(0));
+    let (stop_tx, stop_rx) = mpsc::channel::<()>();
+    let (ready_tx, ready_rx) = mpsc::channel::<Result<(), String>>();
+    let (s2, l2) = (samples.clone(), level.clone());
+    std::thread::spawn(move || {
+        let run = || -> Result<cpal::Stream, String> {
+            let host = cpal::default_host();
+            let dev = host.default_input_device().ok_or("No microphone found")?;
+            let cfg = dev.default_input_config().map_err(|e| e.to_string())?;
+            let ch = cfg.channels() as usize;
+            let sr = cfg.sample_rate().0 as f64;
+            let fmt = cfg.sample_format();
+            let config: cpal::StreamConfig = cfg.into();
+            let mut rs = Resampler { step: RATE as f64 / sr, phase: 0.0, sum: 0.0, n: 0 };
+            let err = |e| eprintln!("microphone: {e}");
+            macro_rules! build {
+                ($t:ty, $conv:expr) => {{
+                    let (s, l) = (s2.clone(), l2.clone());
+                    dev.build_input_stream(&config, move |data: &[$t], _: &_| {
+                        let conv = $conv;
+                        let mut out = Vec::with_capacity(data.len() / ch / 2 + 2);
+                        let mut sq = 0.0f32;
+                        for frame in data.chunks(ch) {
+                            let m = frame.iter().map(|x| conv(*x)).sum::<f32>() / ch as f32;
+                            sq += m * m;
+                            rs.push(m, &mut out);
+                        }
+                        let rms = (sq / (data.len() / ch).max(1) as f32).sqrt();
+                        l.store(rms.to_bits(), Ordering::Relaxed);
+                        s.lock().unwrap().extend_from_slice(&out);
+                    }, err, None)
+                }};
+            }
+            let stream = match fmt {
+                cpal::SampleFormat::F32 => build!(f32, |x: f32| x),
+                cpal::SampleFormat::I16 => build!(i16, |x: i16| x as f32 / 32768.0),
+                cpal::SampleFormat::U16 => build!(u16, |x: u16| (x as f32 - 32768.0) / 32768.0),
+                cpal::SampleFormat::I32 => build!(i32, |x: i32| x as f32 / 2147483648.0),
+                f => return Err(format!("Unsupported microphone format {f:?}")),
+            }
+            .map_err(|e| e.to_string())?;
+            stream.play().map_err(|e| e.to_string())?;
+            Ok(stream)
+        };
+        match run() {
+            Ok(stream) => {
+                let _ = ready_tx.send(Ok(()));
+                let _ = stop_rx.recv();
+                drop(stream);
+            }
+            Err(e) => { let _ = ready_tx.send(Err(e)); }
+        }
+    });
+    ready_rx.recv().map_err(|_| "Microphone stopped".to_string())??;
+    Ok(Rec { samples, level, stop: Some(stop_tx) })
+}
+
+struct Resampler { step: f64, phase: f64, sum: f32, n: u32 }
+impl Resampler {
+    /// Averages the input down to 16 kHz (a simple low-pass, plenty for speech).
+    fn push(&mut self, x: f32, out: &mut Vec<f32>) {
+        self.sum += x; self.n += 1; self.phase += self.step;
+        if self.phase >= 1.0 { self.phase -= 1.0; out.push(self.sum / self.n as f32); self.sum = 0.0; self.n = 0; }
+    }
+}
+
+const FRAME: usize = RATE / 50; // 20 ms
+
+fn frame_rms(s: &[f32]) -> Vec<f32> {
+    s.chunks(FRAME).map(|c| (c.iter().map(|x| x * x).sum::<f32>() / c.len() as f32).sqrt()).collect()
+}
+
+/// The speech threshold for this recording: a little above its quietest stretch.
+fn threshold(r: &[f32]) -> f32 {
+    let mut v: Vec<f32> = r.to_vec();
+    v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let floor = v.get(v.len() / 10).copied().unwrap_or(0.0);
+    (floor * 3.0).max(0.008)
+}
+
+/// True if there's any speech in it at all.
+pub fn has_speech(s: &[f32]) -> bool {
+    let r = frame_rms(s);
+    if r.is_empty() { return false; }
+    let t = threshold(&r);
+    r.iter().filter(|x| **x > t).count() >= 8 // at least 160 ms above the threshold
+}
+
+/// True if the last `ms` milliseconds were quiet: a good place to cut a piece off while you're still talking.
+pub fn ends_in_pause(s: &[f32], ms: usize) -> bool {
+    let n = RATE * ms / 1000;
+    if s.len() < n * 4 { return false; }
+    let r = frame_rms(&s[s.len().saturating_sub(RATE * 20)..]);
+    let t = threshold(&r);
+    frame_rms(&s[s.len() - n..]).iter().all(|x| *x < t)
+}
+
+/// Cuts silence off both ends, shortens long pauses to 0.4 s, and evens out a quiet microphone.
+pub fn prepare(s: &[f32]) -> Vec<f32> {
+    let r = frame_rms(s);
+    if r.is_empty() { return vec![]; }
+    let t = threshold(&r);
+    let speech: Vec<bool> = r.iter().map(|x| *x > t).collect();
+    let (Some(first), Some(last)) = (speech.iter().position(|b| *b), speech.iter().rposition(|b| *b)) else { return vec![] };
+    let pad = 10; // 200 ms either side
+    let (a, b) = (first.saturating_sub(pad), (last + pad + 1).min(r.len()));
+    let mut out = Vec::with_capacity((b - a) * FRAME);
+    let mut quiet = 0;
+    for f in a..b {
+        quiet = if speech[f] { 0 } else { quiet + 1 };
+        if quiet > 20 { continue; } // pauses over 0.4 s are cut short
+        let end = ((f + 1) * FRAME).min(s.len());
+        out.extend_from_slice(&s[f * FRAME..end]);
+    }
+    let peak = out.iter().fold(0.0f32, |m, x| m.max(x.abs()));
+    if peak > 0.0 && peak < 0.5 {
+        let g = (0.7 / peak).min(8.0);
+        for x in out.iter_mut() { *x *= g; }
+    }
+    out
+}
+
+/// Lossless FLAC, 16-bit, 16 kHz mono.
+pub fn flac(s: &[f32]) -> Vec<u8> {
+    use flacenc::component::BitRepr;
+    use flacenc::error::Verify;
+    let pcm: Vec<i32> = s.iter().map(|x| (x.clamp(-1.0, 1.0) * 32767.0) as i32).collect();
+    let config = flacenc::config::Encoder::default().into_verified().expect("flac config");
+    let source = flacenc::source::MemSource::from_samples(&pcm, 1, 16, RATE);
+    let stream = flacenc::encode_with_fixed_block_size(&config, source, config.block_size).expect("flac encode");
+    let mut sink = flacenc::bitsink::ByteSink::new();
+    stream.write(&mut sink).expect("flac write");
+    sink.as_slice().to_vec()
+}

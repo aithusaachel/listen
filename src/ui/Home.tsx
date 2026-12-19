@@ -80,6 +80,7 @@ export function Home(p: {
       <div>
         <Hero />
         <p className="lede">Paste anything or a link, or drop in a PDF, Word file, slides, a book or a photo of a page. I'll tidy it up, show you what I'll say, then read it to you one sentence at a time. Or the other way round: speak, or drop in a recording, and I'll write it down.</p>
+        <a className="desk-link" href="#/desktop">Speak in any app on your laptop: get Listen for Windows, Mac and Linux →</a>
       </div>
       <div className="stage">
       <section className={'input' + (drag ? ' drag' : '')}>

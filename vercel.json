@@ -11,6 +11,9 @@
     },
     "api/warm.ts": {
       "maxDuration": 60
+    },
+    "api/dictate.ts": {
+      "maxDuration": 60
     }
   },
   "headers": [

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Listen
+Comment=Hold a key, speak, and clean text appears wherever you're typing
+Exec=listen
+Icon=audio-input-microphone
+Terminal=false
+Categories=Utility;Accessibility;
