@@ -46,13 +46,13 @@ jobs:
       - name: Build (Windows)
         if: matrix.name == 'Windows'
         run: |
-          cargo build --release
+          ./ci-build.sh
           mkdir -p ../out && cp target/release/listen.exe ../out/Listen-Windows.exe
 
       - name: Build (Linux)
         if: matrix.name == 'Linux'
         run: |
-          cargo build --release
+          ./ci-build.sh
           mkdir -p ../out/listen && cp target/release/listen ../out/listen/listen
           cp packaging/linux/listen.desktop packaging/linux/install.sh ../out/listen/
           chmod +x ../out/listen/install.sh
@@ -61,8 +61,8 @@ jobs:
       - name: Build (Mac, Apple silicon and Intel in one)
         if: matrix.name == 'Mac'
         run: |
-          cargo build --release --target aarch64-apple-darwin
-          cargo build --release --target x86_64-apple-darwin
+          ./ci-build.sh --target aarch64-apple-darwin
+          ./ci-build.sh --target x86_64-apple-darwin
           APP=../out/Listen.app
           mkdir -p $APP/Contents/MacOS $APP/Contents/Resources
           lipo -create -output $APP/Contents/MacOS/listen target/aarch64-apple-darwin/release/listen target/x86_64-apple-darwin/release/listen
