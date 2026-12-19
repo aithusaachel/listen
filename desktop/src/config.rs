@@ -50,7 +50,12 @@ pub fn words() -> String {
 impl Config {
     pub fn load() -> Self {
         std::fs::read_to_string(dir().join("settings.json")).ok()
-            .and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+            .and_then(|s| serde_json::from_str::<Config>(&s).ok()).unwrap_or_default()
+            .with_env()
+    }
+    fn with_env(mut self) -> Self {
+        if let Ok(s) = std::env::var("LISTEN_SERVER") { self.server = s; }
+        self
     }
     pub fn save(&self) {
         let _ = std::fs::write(dir().join("settings.json"), serde_json::to_string_pretty(self).unwrap());

@@ -105,7 +105,8 @@ mod imp {
     unsafe extern "system" fn hook(code: i32, w: usize, l: isize) -> isize {
         if code == HC_ACTION as i32 {
             let k = &*(l as *const KBDLLHOOKSTRUCT);
-            if k.flags & LLKHF_INJECTED == 0 {
+            // test mode (LISTEN_TEST=1) lets a script press the hotkey; our own Start-menu guard key is skipped
+            if (k.flags & LLKHF_INJECTED == 0 || crate::test_mode()) && k.vkCode != 0xE8 {
                 let down = w == WM_KEYDOWN as usize || w == WM_SYSKEYDOWN as usize;
                 super::on_key(k.vkCode, down);
             }

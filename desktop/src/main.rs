@@ -57,7 +57,7 @@ struct Menus {
 
 fn main() {
     #[cfg(windows)]
-    if install::maybe_move() { return; }
+    if !test_mode() && install::maybe_move() { return; }
     // only one Listen at a time
     let Ok(_lock) = std::net::TcpListener::bind("127.0.0.1:47391") else { return };
 
@@ -90,7 +90,7 @@ fn main() {
                 let (t, m) = build_tray(&cfg);
                 tray = Some(t); menus = Some(m);
                 overlay = Some(Overlay::new(target));
-                if !cfg.started_before {
+                if !cfg.started_before && !test_mode() {
                     cfg.started_before = true; cfg.save();
                     set_startup(true);
                     if let Some(m) = &menus { m.startup.set_checked(true); }
@@ -99,6 +99,7 @@ fn main() {
             }
             Event::UserEvent(Ui::Key(k)) => {
                 let now = Instant::now();
+                log(&format!("key {k:?} in {}", match phase { Phase::Idle => "idle", Phase::Holding{..} => "holding", Phase::TapWait{..} => "tapwait", Phase::HandsFree => "handsfree", Phase::Working => "working" }));
                 match (&phase, k) {
                     (Phase::Idle, KeyEv::Down) => match audio::start() {
                         Ok(rec) => {
@@ -128,6 +129,7 @@ fn main() {
                 }
             }
             Event::UserEvent(Ui::Done(r)) => {
+                log(&format!("done {r:?}"));
                 phase = Phase::Idle;
                 match r {
                     Ok(text) if !text.trim().is_empty() => {
@@ -183,6 +185,16 @@ fn main() {
     });
 }
 
+/// LISTEN_TEST=1: for automated tests only (accepts scripted key presses, sends even a silent recording).
+pub fn test_mode() -> bool { std::env::var_os("LISTEN_TEST").is_some() }
+pub fn log(m: &str) {
+    if !test_mode() { return; }
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(config::dir().join("test.log")) {
+        let _ = writeln!(f, "{:?} {m}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() % 100000);
+    }
+}
+
 fn look(o: &mut Option<Overlay>, l: Look) { if let Some(o) = o { o.set(l); } }
 
 fn show_error(o: &mut Option<Overlay>, m: &Option<Menus>, until: &mut Option<Instant>, e: &str) {
@@ -224,7 +236,8 @@ fn finish(session: &mut Option<Session>, cfg: &Config, proxy: &tao::event_loop::
             let mut before = vec![];
             for p in pieces { let t = p.join().map_err(|_| "Something went wrong".to_string())??; if !t.is_empty() { before.push(t); } }
             let clean = audio::prepare(rest);
-            let clip = if !clean.is_empty() && audio::has_speech(rest) { Some(audio::flac(&clean)) } else { None };
+            let clip = if test_mode() && !rest.is_empty() { Some(audio::flac(rest)) }
+                else if !clean.is_empty() && audio::has_speech(rest) { Some(audio::flac(&clean)) } else { None };
             if clip.is_none() && before.is_empty() { return Ok(String::new()); }
             net::dictate(&server, clip.as_deref(), &before.join(" "), &words, &lang, &mode)
         })();
@@ -237,6 +250,7 @@ fn paste(text: &str) {
     // wait until the hotkey is let go, or the app would see Ctrl+Win+V
     let t = Instant::now();
     while keys::hotkey_held() && t.elapsed() < Duration::from_secs(2) { std::thread::sleep(Duration::from_millis(15)); }
+    log(&format!("paste after {} ms wait", t.elapsed().as_millis()));
     let Ok(mut cb) = arboard::Clipboard::new() else { return };
     let old = cb.get_text().ok();
     if cb.set_text(text.to_string()).is_err() { return; }

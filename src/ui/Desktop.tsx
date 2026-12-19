@@ -38,7 +38,7 @@ export function Desktop() {
         <a className="desk-dl" href={REL + FILES[os].file} download>
           <span className="round" aria-hidden>↓</span><span className="pill">Download for {FILES[os].label}</span>
         </a>
-        <p className="say-note">{FILES[os].size} · about 6 MB · free · starts in under a second and uses almost no memory</p>
+        <p className="say-note">{FILES[os].size} · under 5 MB · free · starts at once, about 12 MB of memory, no processor use while it waits</p>
         <p className="desk-others">Also for {others.map((o, i) => <span key={o}>{i ? ' and ' : ''}<a className="link" href={REL + FILES[o].file} download>{FILES[o].label}</a></span>)}</p>
       </div>
 
