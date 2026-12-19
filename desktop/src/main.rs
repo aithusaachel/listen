@@ -63,6 +63,7 @@ fn main() {
 
     let mut cfg = Config::load();
     keys::set_hotkey(cfg.hotkey());
+    #[allow(unused_mut)]
     let mut event_loop = EventLoopBuilder::<Ui>::with_user_event().build();
     #[cfg(target_os = "macos")]
     { use tao::platform::macos::{ActivationPolicy, EventLoopExtMacOS}; event_loop.set_activation_policy(ActivationPolicy::Accessory); }

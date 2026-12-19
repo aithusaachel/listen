@@ -2,7 +2,7 @@
 //! A hotkey is a list of groups; it's "down" while one key of every group is held. Pressing any other
 //! non-modifier key while it's down means it was a shortcut, not dictation, so it's cancelled.
 
-use std::collections::HashSet;
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Mutex, OnceLock};
 
@@ -11,8 +11,8 @@ pub enum KeyEv { Down, Up, Cancel, Escape }
 
 pub struct Hotkey { pub name: &'static str, pub groups: &'static [&'static [u32]] }
 
-struct State { pressed: HashSet<u32>, active: bool, cancelled: bool }
-static STATE: Mutex<State> = Mutex::new(State { pressed: HashSet::new(), active: false, cancelled: false });
+struct State { pressed: BTreeSet<u32>, active: bool, cancelled: bool }
+static STATE: Mutex<State> = Mutex::new(State { pressed: BTreeSet::new(), active: false, cancelled: false });
 static COMBO: Mutex<&'static [&'static [u32]]> = Mutex::new(&[]);
 static TX: OnceLock<Mutex<mpsc::Sender<KeyEv>>> = OnceLock::new();
 /// set while Listen itself is pressing keys (the paste), so those aren't taken as the person's

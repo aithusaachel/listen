@@ -15,7 +15,6 @@ pub struct Rec {
 
 impl Rec {
     pub fn level(&self) -> f32 { f32::from_bits(self.level.load(Ordering::Relaxed)) }
-    pub fn len(&self) -> usize { self.samples.lock().unwrap().len() }
     pub fn clear(&self) { self.samples.lock().unwrap().clear(); }
     /// Stops the microphone and hands back everything heard.
     pub fn finish(mut self) -> Vec<f32> {
