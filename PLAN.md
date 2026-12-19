@@ -52,3 +52,12 @@ Step 1 done and live: private ZeroGPU Space `Achelz/listen-voice` (voice-server/
   Measured on the Space (Kokoro reading a sentence with Ghanaian names): without words "Asant / KNUSD / Kejisha"; with words every name right.
 - Data and allowance: silences over 1 s cut to 0.4 s before sending (times mapped back); audio sent as FLAC (`src/lib/flac.ts`, ~50% of WAV, verified lossless in Chrome) as multipart, not base64: about 38% of the old upload size. Up to 6 pieces per request.
 - Space test calls from the browser hit the anonymous ZeroGPU "runs limit"; the app's own calls use HF_TOKEN and the owner's quota.
+
+## Listen for laptops (added 2026-12-19): desktop-v0.1.0 released
+- `desktop/`: native Rust tray app, Windows/Mac/Linux, 1.1-1.8 MB downloads, ~12 MB memory, no processor use while waiting.
+  Hold the hotkey (Ctrl+Win / Fn / Ctrl+Super), speak, let go: text pasted where the cursor is, clipboard put back.
+  Double tap = hands-free, Esc cancels. Opus 24 kbit/s, pieces sent at pauses after 4 s. Tray: hotkey, style, language, word list, start with computer.
+- `/api/dictate`: last piece transcribed + tidied in one trip (server ~0.3 s + 0.3-0.45 s). On this laptop's slow upload, text ~1.8-2.2 s after letting go for 12 s of speech, ~0.5 s for a 75 s dictation.
+- Download page `#/desktop`; GitHub Actions builds all three; tag `desktop-vX.Y.Z` publishes a release.
+- Tests: `listen --try file.wav out.txt` (real pipeline on a recording); `LISTEN_TEST=1 LISTEN_SERVER=...` lets a script press the hotkey.
+- Not yet tested: Mac and Linux on real machines, a real person speaking into the microphone. Next: voice editing of selected text, snippets, learning dictionary, per-app tone.
