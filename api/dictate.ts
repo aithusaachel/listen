@@ -45,14 +45,41 @@ export async function POST(req: Request): Promise<Response> {
   const t1 = Date.now()
   if (!all) return json({ text: '', said: '', ms: { stt: t1 - t0, tidy: 0 } }, 200)
   if (mode === 'said') return json({ text: tidyFinish(all), said: all, ms: { stt: t1 - t0, tidy: 0 } }, 200)
+  // a short phrase with nothing to clean: the words as said are already right, and it saves a whole step
+  if (mode === 'tidy' && !needsTidy(all)) return json({ text: tidyFinish(all), said: all, ms: { stt: t1 - t0, tidy: 0 } }, 200)
 
   const r = await tidy(new Request('http://local/api/tidy', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: all, mode }),
   }))
   const out = (await r.json().catch(() => ({}))) as { text?: string }
   // if the tidy-up is busy, the words as said are still better than nothing
-  const text = r.ok && typeof out.text === 'string' ? out.text : tidyFinish(all)
+  let text = r.ok && typeof out.text === 'string' ? out.text : tidyFinish(all)
+  // Tidy may only clean, never rewrite: if it changed real words, paste what was said instead
+  if (mode === 'tidy' && !keepsWords(all, text)) text = tidyFinish(all)
   return json({ text, said: all, ms: { stt: t1 - t0, tidy: Date.now() - t1 } }, 200)
+}
+
+const FILLERS = new Set(['um', 'umm', 'uh', 'uhh', 'er', 'erm', 'ah', 'hmm', 'mm', 'like', 'so', 'you', 'know', 'i', 'mean', 'well', 'okay', 'ok', 'yeah', 'right'])
+const CUES = /\b(scratch that|delete that|no wait|i mean|actually|new line|new paragraph|full stop|period|comma|question mark|exclamation|um+|uh+|erm?)\b/i
+
+/** Worth sending to the clean-up: long enough to have run-ons, or has fillers or spoken commands in it. */
+function needsTidy(t: string): boolean {
+  return t.split(/\s+/).length > 12 || CUES.test(t)
+}
+
+const norm = (t: string) => t.toLowerCase().replace(/[^\p{L}\p{N}\s']/gu, ' ').split(/\s+/).filter(Boolean)
+
+/** True if the tidied text kept the speaker's words: nearly every word it has was said, and most of what was said is still there. */
+function keepsWords(said: string, tidied: string): boolean {
+  const a = norm(said), b = norm(tidied)
+  if (!b.length) return a.every(w => FILLERS.has(w))
+  const have = new Map<string, number>()
+  for (const w of a) have.set(w, (have.get(w) ?? 0) + 1)
+  // numbers may be written differently (three fifteen → 3:15), so don't count digits as new words
+  const added = b.filter(w => !have.has(w) && !/\d/.test(w)).length
+  const kept = new Set(b)
+  const lost = a.filter(w => !kept.has(w) && !FILLERS.has(w) && !/^(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|twenty|thirty|forty|fifty|hundred|thousand|o'clock|pm|am|percent)$/.test(w)).length
+  return added <= Math.max(1, b.length * 0.08) && lost <= Math.max(2, a.length * 0.25)
 }
 
 /** The words as said, with a capital at the start and a full stop at the end. */

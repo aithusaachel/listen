@@ -30,8 +30,10 @@ use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, 
 const TAP: Duration = Duration::from_millis(280);
 const DOUBLE: Duration = Duration::from_millis(420);
 /// while you keep talking, a piece is sent at each pause after this long, so only the last few seconds are left at the end
-const PIECE_AFTER: usize = audio::RATE * 4;
-const PIECE_MAX: usize = audio::RATE * 15;
+/// Whisper is most accurate on whole sentences, so anything under 10 s goes as one recording; longer ones are cut
+/// only at a real pause between sentences (0.6 s), so the start is already written by the time you let go
+const PIECE_AFTER: usize = audio::RATE * 10;
+const PIECE_MAX: usize = audio::RATE * 28;
 
 enum Ui { Key(KeyEv), Menu(MenuId), Done(Result<String, String>), Page(String), Tray }
 
@@ -67,8 +69,10 @@ fn main() {
     #[cfg(windows)]
     if args.get(1).map(String::as_str) == Some("--uninstall") { return install::uninstall(); }
     // only one Listen at a time: opening it again (from Start, or the download) brings up its window
-    let Ok(lock) = std::net::TcpListener::bind("127.0.0.1:47391") else {
-        let _ = std::net::TcpStream::connect("127.0.0.1:47391");
+    // (automated tests use their own lock, so they can run beside the person's own Listen)
+    let port = if test_mode() { 47392 } else { 47391 };
+    let Ok(lock) = std::net::TcpListener::bind(("127.0.0.1", port)) else {
+        let _ = std::net::TcpStream::connect(("127.0.0.1", port));
         return;
     };
 
@@ -314,7 +318,7 @@ fn cut_piece(s: &mut Session, cfg: &Config, force: bool) {
     let len = all.len();
     if len < s.cut { s.cut = 0; }
     let n = len - s.cut;
-    if !force && (n < PIECE_AFTER || (n < PIECE_MAX && !audio::ends_in_pause(&all[s.cut..], 300))) { return; }
+    if !force && (n < PIECE_AFTER || (n < PIECE_MAX && !audio::ends_in_pause(&all[s.cut..], 600))) { return; }
     let chunk = all[s.cut..].to_vec();
     drop(all);
     s.cut = len;
@@ -499,7 +503,7 @@ fn try_file(wav: &str, out: &str) {
         let target = Duration::from_secs_f64(end as f64 / audio::RATE as f64);
         if let Some(w) = target.checked_sub(t0.elapsed()) { std::thread::sleep(w); }
         let n = end - cut;
-        if n >= PIECE_AFTER && (n >= PIECE_MAX || audio::ends_in_pause(&s16[cut..end], 300)) {
+        if n >= PIECE_AFTER && (n >= PIECE_MAX || audio::ends_in_pause(&s16[cut..end], 600)) {
             let chunk = audio::encode(&audio::prepare(&s16[cut..end]));
             sent += chunk.len();
             let (server, lang, w) = (cfg.server.clone(), cfg.language.clone(), words.clone());
