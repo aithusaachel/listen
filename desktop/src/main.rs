@@ -8,17 +8,24 @@ mod config;
 mod keys;
 mod net;
 mod overlay;
+#[cfg(windows)]
+mod overlay_win;
+mod window;
 
 use config::Config;
 use keys::KeyEv;
-use overlay::{Look, Overlay};
+use overlay::Look;
+#[cfg(windows)]
+use overlay_win::Overlay;
+#[cfg(not(windows))]
+use overlay::Overlay;
 use std::sync::mpsc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
-use tao::event::{Event, StartCause};
+use tao::event::{Event, StartCause, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
-use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu};
-use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
+use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
+use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 const TAP: Duration = Duration::from_millis(280);
 const DOUBLE: Duration = Duration::from_millis(420);
@@ -26,7 +33,7 @@ const DOUBLE: Duration = Duration::from_millis(420);
 const PIECE_AFTER: usize = audio::RATE * 4;
 const PIECE_MAX: usize = audio::RATE * 15;
 
-enum Ui { Key(KeyEv), Menu(MenuId), Done(Result<String, String>) }
+enum Ui { Key(KeyEv), Menu(MenuId), Done(Result<String, String>), Page(String), Tray }
 
 enum Phase {
     Idle,
@@ -45,13 +52,9 @@ const LANGS: &[(&str, &str)] = &[("", "Detect the language"), ("en", "English"),
 
 struct Menus {
     status: MenuItem,
+    open: MenuItem,
     again: MenuItem,
-    hotkeys: Vec<CheckMenuItem>,
-    modes: Vec<CheckMenuItem>,
-    langs: Vec<CheckMenuItem>,
-    words: MenuItem,
     startup: CheckMenuItem,
-    site: MenuItem,
     quit: MenuItem,
 }
 
@@ -61,8 +64,13 @@ fn main() {
     if args.len() >= 4 && args[1] == "--try" { return try_file(&args[2], &args[3]); }
     #[cfg(windows)]
     if !test_mode() && install::maybe_move() { return; }
-    // only one Listen at a time
-    let Ok(_lock) = std::net::TcpListener::bind("127.0.0.1:47391") else { return };
+    #[cfg(windows)]
+    if args.get(1).map(String::as_str) == Some("--uninstall") { return install::uninstall(); }
+    // only one Listen at a time: opening it again (from Start, or the download) brings up its window
+    let Ok(lock) = std::net::TcpListener::bind("127.0.0.1:47391") else {
+        let _ = std::net::TcpStream::connect("127.0.0.1:47391");
+        return;
+    };
 
     let mut cfg = Config::load();
     keys::set_hotkey(cfg.hotkey());
@@ -78,6 +86,12 @@ fn main() {
     std::thread::spawn(move || { for e in krx { if p.send_event(Ui::Key(e)).is_err() { break; } } });
     let p = proxy.clone();
     MenuEvent::set_event_handler(Some(move |e: MenuEvent| { let _ = p.send_event(Ui::Menu(e.id)); }));
+    let p = proxy.clone();
+    std::thread::spawn(move || { for c in lock.incoming() { if c.is_ok() && p.send_event(Ui::Tray).is_err() { break; } } });
+    let p = proxy.clone();
+    TrayIconEvent::set_event_handler(Some(move |e: TrayIconEvent| {
+        if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = e { let _ = p.send_event(Ui::Tray); }
+    }));
 
     let mut tray: Option<TrayIcon> = None;
     let mut menus: Option<Menus> = None;
@@ -85,7 +99,11 @@ fn main() {
     let mut phase = Phase::Idle;
     let mut session: Option<Session> = None;
     let mut last = String::new();
-    let mut error_until: Option<Instant> = None;
+    let mut recent: Vec<String> = vec![];
+    let mut win: Option<window::Win> = None;
+    let mut mictest: Option<(audio::Rec, Instant)> = None;
+    let mut shown_status = String::new();
+    let mut working_since: Option<Instant> = None;
 
     event_loop.run(move |event, target, flow| {
         match event {
@@ -93,12 +111,48 @@ fn main() {
                 let (t, m) = build_tray(&cfg);
                 tray = Some(t); menus = Some(m);
                 overlay = Some(Overlay::new(target));
+                #[cfg(windows)]
+                if !test_mode() { install::register(); }
+                // started by hand (not with the computer): show the window
+                let by_hand = !args.iter().any(|a| a == "--background");
+                if cfg.started_before && by_hand && !test_mode() { win = window::Win::open(target, proxy.clone(), Ui::Page); }
+                if test_mode() && std::env::var_os("LISTEN_OPEN").is_some() { win = window::Win::open(target, proxy.clone(), Ui::Page); }
                 if !cfg.started_before && !test_mode() {
                     cfg.started_before = true; cfg.save();
                     set_startup(true);
                     if let Some(m) = &menus { m.startup.set_checked(true); }
-                    open(&format!("{}/#/desktop?ready={}", cfg.server, cfg.hotkey().name.replace(' ', "")));
+                    win = window::Win::open(target, proxy.clone(), Ui::Page);
                 }
+            }
+            Event::UserEvent(Ui::Tray) => {
+                if let Some(w) = &win { w.window.set_minimized(false); w.window.set_focus(); }
+                else { win = window::Win::open(target, proxy.clone(), Ui::Page); shown_status.clear(); }
+            }
+            Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => { win = None; mictest = None; }
+            Event::UserEvent(Ui::Page(msg)) => {
+                let v: serde_json::Value = serde_json::from_str(&msg).unwrap_or_default();
+                let (cmd, val) = (v["cmd"].as_str().unwrap_or(""), v["value"].as_str().unwrap_or("").to_string());
+                match cmd {
+                    "hotkey" => { cfg.hotkey = val; keys::set_hotkey(cfg.hotkey()); }
+                    "language" => cfg.language = val,
+                    "mode" => cfg.mode = val,
+                    "words" => config::set_words(&val),
+                    "startup" => { set_startup(val == "1"); if let Some(m) = &menus { m.startup.set_checked(val == "1"); } }
+                    "copy" => if let Some(t) = val.parse::<usize>().ok().and_then(|i| recent.get(i)) { if let Ok(mut c) = arboard::Clipboard::new() { let _ = c.set_text(t.clone()); } },
+                    "help" => open(&format!("{}/#/desktop", cfg.server)),
+                    "quit" => { *flow = ControlFlow::Exit; return; }
+                    "mictest" => if matches!(phase, Phase::Idle) && mictest.is_none() {
+                        match audio::start() {
+                            Ok(r) => { mictest = Some((r, Instant::now())); if let Some(w) = &win { w.call("mic('Listening… say a few words.', '')"); } }
+                            Err(e) => if let Some(w) = &win { w.call(&format!("mic({}, 'bad')", js(&format!("Couldn't open the microphone: {e}")))); },
+                        }
+                    },
+                    _ => {}
+                }
+                cfg.save();
+                if let Some(m) = &menus { m.status.set_text(status_line(&cfg)); }
+                if let Some(t) = &tray { let _ = t.set_tooltip(Some(status_line(&cfg))); }
+                if let Some(w) = &win { w.call(&format!("set({})", page_state(&cfg, &recent))); }
             }
             Event::UserEvent(Ui::Key(k)) => {
                 let now = Instant::now();
@@ -109,24 +163,24 @@ fn main() {
                             net::warm(&cfg.server);
                             session = Some(Session { rec, cut: 0, pieces: vec![] });
                             phase = Phase::Holding { at: now };
-                            look(&mut overlay, Look::Listening);
+                            look(&mut overlay, Look::Listening, "");
                         }
-                        Err(e) => { show_error(&mut overlay, &menus, &mut error_until, &e); }
+                        Err(e) => { log(&format!("microphone failed: {e}")); show_error(&mut overlay, &menus, &e); }
                     },
                     (Phase::Holding { at }, KeyEv::Up) => {
                         if now - *at < TAP { phase = Phase::TapWait { at: now }; }
-                        else { finish(&mut session, &cfg, &proxy); phase = Phase::Working; look(&mut overlay, Look::Working); }
+                        else { finish(&mut session, &cfg, &proxy); phase = Phase::Working; look(&mut overlay, Look::Working, ""); }
                     }
                     (Phase::TapWait { .. }, KeyEv::Down) => {
                         if let Some(s) = &mut session { s.rec.clear(); }
                         phase = Phase::HandsFree;
-                        look(&mut overlay, Look::HandsFree);
+                        look(&mut overlay, Look::HandsFree, "");
                     }
                     (Phase::HandsFree, KeyEv::Down) => {
-                        finish(&mut session, &cfg, &proxy); phase = Phase::Working; look(&mut overlay, Look::Working);
+                        finish(&mut session, &cfg, &proxy); phase = Phase::Working; look(&mut overlay, Look::Working, "");
                     }
                     (Phase::Holding { .. } | Phase::TapWait { .. }, KeyEv::Cancel) | (Phase::Holding { .. } | Phase::TapWait { .. } | Phase::HandsFree, KeyEv::Escape) => {
-                        session = None; phase = Phase::Idle; look(&mut overlay, Look::Hidden);
+                        session = None; phase = Phase::Idle; look(&mut overlay, Look::Hidden, "");
                     }
                     _ => {}
                 }
@@ -136,51 +190,77 @@ fn main() {
                 phase = Phase::Idle;
                 match r {
                     Ok(text) if !text.trim().is_empty() => {
-                        look(&mut overlay, Look::Hidden);
+                        look(&mut overlay, Look::Done, "");
                         last = text.clone();
+                        recent.insert(0, text.clone()); recent.truncate(5);
+                        if let Some(w) = &win { w.call(&format!("set({})", page_state(&cfg, &recent))); }
                         std::thread::spawn(move || paste(&text));
-                        if let Some(m) = &menus { m.again.set_enabled(true); }
+                        if let Some(m) = &menus { m.again.set_enabled(true); m.status.set_text(status_line(&cfg)); }
                     }
-                    Ok(_) => look(&mut overlay, Look::Hidden),
-                    Err(e) => show_error(&mut overlay, &menus, &mut error_until, &e),
+                    Ok(_) => show_error(&mut overlay, &menus, "I didn't hear anything"),
+                    Err(e) => show_error(&mut overlay, &menus, &e),
                 }
             }
             Event::UserEvent(Ui::Menu(id)) => {
                 let Some(m) = &menus else { return };
                 if id == *m.quit.id() { *flow = ControlFlow::Exit; return; }
                 if id == *m.again.id() && !last.is_empty() { let t = last.clone(); std::thread::spawn(move || { std::thread::sleep(Duration::from_millis(300)); paste(&t) }); }
-                if id == *m.words.id() { open(&config::words_file().to_string_lossy()); }
-                if id == *m.site.id() { open(&format!("{}/#/desktop", cfg.server)); }
-                if id == *m.startup.id() { set_startup(m.startup.is_checked()); }
-                for (i, it) in m.hotkeys.iter().enumerate() {
-                    if id == *it.id() { cfg.hotkey = keys::hotkeys()[i].name.into(); keys::set_hotkey(cfg.hotkey()); }
+                if id == *m.open.id() {
+                    if let Some(w) = &win { w.window.set_minimized(false); w.window.set_focus(); }
+                    else { win = window::Win::open(target, proxy.clone(), Ui::Page); shown_status.clear(); }
                 }
-                for (i, it) in m.modes.iter().enumerate() { if id == *it.id() { cfg.mode = MODES[i].0.into(); } }
-                for (i, it) in m.langs.iter().enumerate() { if id == *it.id() { cfg.language = LANGS[i].0.into(); } }
-                cfg.save();
-                for (i, it) in m.hotkeys.iter().enumerate() { it.set_checked(keys::hotkeys()[i].name == cfg.hotkey); }
-                for (i, it) in m.modes.iter().enumerate() { it.set_checked(MODES[i].0 == cfg.mode); }
-                for (i, it) in m.langs.iter().enumerate() { it.set_checked(LANGS[i].0 == cfg.language); }
-                m.status.set_text(status_line(&cfg));
-                if let Some(t) = &tray { let _ = t.set_tooltip(Some(status_line(&cfg))); }
+                if id == *m.startup.id() { set_startup(m.startup.is_checked()); if let Some(w) = &win { w.call(&format!("set({})", page_state(&cfg, &recent))); } }
             }
             _ => {}
         }
 
         // a single tap that wasn't followed by a second: nothing to do
         if let Phase::TapWait { at } = phase {
-            if at.elapsed() > DOUBLE { session = None; phase = Phase::Idle; look(&mut overlay, Look::Hidden); }
+            if at.elapsed() > DOUBLE { session = None; phase = Phase::Idle; look(&mut overlay, Look::Hidden, ""); }
         }
         // a long dictation: send what's done at a pause, while you keep talking
         if matches!(phase, Phase::Holding { .. } | Phase::HandsFree) {
             if let Some(s) = &mut session { cut_piece(s, &cfg, false); }
         }
-        if let Some(t) = error_until { if Instant::now() > t { error_until = None; look(&mut overlay, Look::Hidden); } }
+        // the microphone check in the window: three seconds, then a verdict
+        if let Some((r, at)) = &mictest {
+            if let Some(w) = &win { w.call(&format!("level({})", r.level())); }
+            if at.elapsed() > Duration::from_secs(3) {
+                let (r, _) = mictest.take().unwrap();
+                let s = r.finish();
+                log(&format!("mic check: {}", audio::stats(&s)));
+                let peak = s.iter().fold(0.0f32, |m, x| m.max(x.abs()));
+                let mut fr: Vec<f32> = s.chunks(320).map(|c| (c.iter().map(|x| x * x).sum::<f32>() / c.len() as f32).sqrt()).collect();
+                fr.sort_by(|a, b| a.partial_cmp(b).unwrap());
+                let loud = fr.get(fr.len() * 9 / 10).copied().unwrap_or(0.0);
+                let (msg, kind) = if peak == 0.0 { ("The microphone sent only silence. Check it isn't muted, or pick another one in Windows sound settings.", "bad") }
+                    else if !audio::has_speech(&s) { ("I didn't hear you. Speak up a little, or check the right microphone is chosen in Windows sound settings.", "bad") }
+                    else if loud < 0.004 { ("Listen can hear you. Your microphone is quiet, so Listen turns it up for you; for the best accuracy, raise it in Windows Settings › Sound › Input.", "good") }
+                    else { ("Sounds good: Listen can hear you clearly.", "good") };
+                if let Some(w) = &win { w.call(&format!("level(0)")); w.call(&format!("mic({}, '{kind}')", js(msg))); }
+            }
+        }
+        // the window's status pill follows what's happening
+        if let Some(w) = &win {
+            let (st, busy) = match phase { Phase::Holding { .. } | Phase::HandsFree => ("Listening", true), Phase::Working => ("Writing", true), _ => ("Ready", false) };
+            if shown_status != st { shown_status = st.into(); w.call(&format!("status('{st}', {busy})")); }
+        }
 
-        let busy = overlay.as_ref().map_or(false, |o| o.look != Look::Hidden);
+        // waiting on a slow connection: say so, so it doesn't look stuck
+        match (&phase, working_since) {
+            (Phase::Working, None) => working_since = Some(Instant::now()),
+            (Phase::Working, Some(t)) if t.elapsed() > Duration::from_millis(3500) => {
+                working_since = Some(Instant::now() + Duration::from_secs(3600));
+                look(&mut overlay, Look::Working, "Slow internet, still writing");
+            }
+            (Phase::Working, _) => {}
+            _ => working_since = None,
+        }
+
+        let busy = overlay.as_ref().map_or(false, |o| o.active()) || mictest.is_some();
         if busy {
             let lv = session.as_ref().map_or(0.0, |s| s.rec.level());
-            if let Some(o) = &mut overlay { o.draw(lv); }
+            if let Some(o) = &mut overlay { o.tick(lv); }
             *flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(33));
         } else {
             *flow = ControlFlow::Wait;
@@ -190,20 +270,40 @@ fn main() {
 
 /// LISTEN_TEST=1: for automated tests only (accepts scripted key presses, sends even a silent recording).
 pub fn test_mode() -> bool { std::env::var_os("LISTEN_TEST").is_some() }
+/// A short diary of what happened, kept on this computer only (listen.log next to the settings), so a problem
+/// can be found instead of guessed. Holds no audio and no text, only what happened and how long it took.
 pub fn log(m: &str) {
-    if !test_mode() { return; }
     use std::io::Write;
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(config::dir().join("test.log")) {
-        let _ = writeln!(f, "{:?} {m}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() % 100000);
+    let p = config::dir().join("listen.log");
+    if std::fs::metadata(&p).map_or(false, |m| m.len() > 300_000) { let _ = std::fs::rename(&p, config::dir().join("listen.old.log")); }
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
+        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis();
+        let _ = writeln!(f, "{}.{:03} {m}", t / 1000 % 86400, t % 1000);
     }
 }
 
-fn look(o: &mut Option<Overlay>, l: Look) { if let Some(o) = o { o.set(l); } }
+fn look(o: &mut Option<Overlay>, l: Look, msg: &str) { if let Some(o) = o { o.set(l, msg); } }
 
-fn show_error(o: &mut Option<Overlay>, m: &Option<Menus>, until: &mut Option<Instant>, e: &str) {
-    look(o, Look::Error);
-    *until = Some(Instant::now() + Duration::from_millis(1600));
+fn show_error(o: &mut Option<Overlay>, m: &Option<Menus>, e: &str) {
+    log(&format!("shown to the person: {e}"));
+    look(o, Look::Error, e);
     if let Some(m) = m { m.status.set_text(format!("Last try: {e}")); }
+}
+
+/// A string as a JavaScript literal.
+fn js(s: &str) -> String { serde_json::to_string(s).unwrap() }
+
+/// Everything the window shows, as JSON.
+fn page_state(cfg: &Config, recent: &[String]) -> String {
+    serde_json::json!({
+        "hotkey": cfg.hotkey().name,
+        "hotkeys": keys::hotkeys().iter().map(|h| h.name).collect::<Vec<_>>(),
+        "language": cfg.language, "langs": LANGS,
+        "mode": cfg.mode, "modes": MODES,
+        "words": config::words(),
+        "startup": startup_on(),
+        "recent": recent,
+    }).to_string()
 }
 
 fn status_line(cfg: &Config) -> String { format!("Hold {} and speak · tap it twice for hands-free", cfg.hotkey().name) }
@@ -221,8 +321,12 @@ fn cut_piece(s: &mut Session, cfg: &Config, force: bool) {
     let (server, lang, words) = (cfg.server.clone(), cfg.language.clone(), config::words());
     s.pieces.push(std::thread::spawn(move || {
         let clean = audio::prepare(&chunk);
-        if clean.is_empty() || !audio::has_speech(&chunk) { return Ok(String::new()); }
-        net::piece(&server, &audio::encode(&clean), &lang, &words)
+        if clean.is_empty() || !audio::has_speech(&chunk) { log(&format!("piece: no speech ({})", audio::stats(&chunk))); return Ok(String::new()); }
+        let enc = audio::encode(&clean);
+        let t = Instant::now();
+        let r = net::piece(&server, &enc, &lang, &words);
+        log(&format!("piece: {} KB, {} ms, {}", enc.len() / 1024, t.elapsed().as_millis(), match &r { Ok(t) => format!("{} words", t.split_whitespace().count()), Err(e) => format!("error {e}") }));
+        r
     }));
 }
 
@@ -234,15 +338,22 @@ fn finish(session: &mut Option<Session>, cfg: &Config, proxy: &tao::event_loop::
     std::thread::spawn(move || {
         let Session { rec, cut, pieces } = s;
         let all = rec.finish();
+        log(&format!("heard {}", audio::stats(&all)));
         let rest = if cut <= all.len() { &all[cut..] } else { &all[..] };
+        let t0 = Instant::now();
         let r = (|| {
             let mut before = vec![];
             for p in pieces { let t = p.join().map_err(|_| "Something went wrong".to_string())??; if !t.is_empty() { before.push(t); } }
             let clean = audio::prepare(rest);
             let clip = if test_mode() && !rest.is_empty() { Some(audio::encode(rest)) }
                 else if !clean.is_empty() && audio::has_speech(rest) { Some(audio::encode(&clean)) } else { None };
-            if clip.is_none() && before.is_empty() { return Ok(String::new()); }
-            net::dictate(&server, clip.as_deref(), &before.join(" "), &words, &lang, &mode)
+            if clip.is_none() && before.is_empty() {
+                if audio::stats(&all).contains("all zero") { return Err("The microphone sent only silence. Check it isn't muted".into()); }
+                return Ok(String::new());
+            }
+            let r = net::dictate(&server, clip.as_deref(), &before.join(" "), &words, &lang, &mode);
+            log(&format!("dictate: {} pieces before, last {} KB, {} ms after letting go, {}", before.len(), clip.as_ref().map_or(0, |c| c.len() / 1024), t0.elapsed().as_millis(), match &r { Ok(t) => format!("{} words", t.split_whitespace().count()), Err(e) => format!("error {e}") }));
+            r
         })();
         let _ = proxy.send_event(Ui::Done(r));
     });
@@ -253,10 +364,15 @@ fn paste(text: &str) {
     // wait until the hotkey is let go, or the app would see Ctrl+Win+V
     let t = Instant::now();
     while keys::hotkey_held() && t.elapsed() < Duration::from_secs(2) { std::thread::sleep(Duration::from_millis(15)); }
-    log(&format!("paste after {} ms wait", t.elapsed().as_millis()));
-    let Ok(mut cb) = arboard::Clipboard::new() else { return };
+    // the clipboard can be busy for a moment if another app is using it
+    let mut cb = None;
+    for _ in 0..20 { if let Ok(c) = arboard::Clipboard::new() { cb = Some(c); break; } std::thread::sleep(Duration::from_millis(25)); }
+    let Some(mut cb) = cb else { log("paste: couldn't open the clipboard"); return };
     let old = cb.get_text().ok();
-    if cb.set_text(text.to_string()).is_err() { return; }
+    let mut ok = false;
+    for _ in 0..20 { if cb.set_text(text.to_string()).is_ok() { ok = true; break; } std::thread::sleep(Duration::from_millis(25)); }
+    if !ok { log("paste: couldn't set the clipboard"); return; }
+    log(&format!("paste: {} chars into {}", text.chars().count(), keys::front_app()));
     std::thread::sleep(Duration::from_millis(40));
     keys::paste();
     std::thread::sleep(Duration::from_millis(350));
@@ -268,55 +384,25 @@ fn paste(text: &str) {
 fn build_tray(cfg: &Config) -> (TrayIcon, Menus) {
     let menu = Menu::new();
     let status = MenuItem::new(status_line(cfg), false, None);
+    let open = MenuItem::new("Open Listen", true, None);
     let again = MenuItem::new("Paste the last text again", false, None);
-    let hk = Submenu::new("Hotkey", true);
-    let hotkeys: Vec<_> = keys::hotkeys().iter().map(|h| CheckMenuItem::new(h.name, true, h.name == cfg.hotkey, None)).collect();
-    for i in &hotkeys { let _ = hk.append(i); }
-    let st = Submenu::new("Style", true);
-    let modes: Vec<_> = MODES.iter().map(|(k, n)| CheckMenuItem::new(*n, true, *k == cfg.mode, None)).collect();
-    for i in &modes { let _ = st.append(i); }
-    let lg = Submenu::new("Language", true);
-    let langs: Vec<_> = LANGS.iter().map(|(k, n)| CheckMenuItem::new(*n, true, *k == cfg.language, None)).collect();
-    for i in &langs { let _ = lg.append(i); }
-    let words = MenuItem::new("Names and words to expect…", true, None);
     let startup = CheckMenuItem::new("Start with my computer", true, startup_on(), None);
-    let site = MenuItem::new("Help and the Listen website", true, None);
     let quit = MenuItem::new("Quit Listen", true, None);
     let sep = PredefinedMenuItem::separator();
     let sep2 = PredefinedMenuItem::separator();
-    let _ = menu.append_items(&[&status, &again, &sep, &hk, &st, &lg, &words, &startup, &sep2, &site, &quit]);
+    let _ = menu.append_items(&[&open, &status, &sep, &again, &startup, &sep2, &quit]);
     let tray = TrayIconBuilder::new()
         .with_menu(Box::new(menu))
+        .with_menu_on_left_click(false)
         .with_tooltip(status_line(cfg))
         .with_icon(icon())
         .build()
         .expect("tray icon");
-    (tray, Menus { status, again, hotkeys, modes, langs, words, startup, site, quit })
+    (tray, Menus { status, open, again, startup, quit })
 }
 
-/// The tray icon: the blue field with a dark sound dot and two waves, drawn here so there's no file to ship.
-fn icon() -> Icon {
-    let n = 32u32;
-    let mut px = vec![0u8; (n * n * 4) as usize];
-    for y in 0..n {
-        for x in 0..n {
-            let (fx, fy) = (x as f32 + 0.5 - 16.0, y as f32 + 0.5 - 16.0);
-            let d = (fx * fx + fy * fy).sqrt();
-            let mut c = (0u8, 0u8, 0u8, 0u8);
-            let edge = (15.5 - d).clamp(0.0, 1.0);
-            if edge > 0.0 { c = (0xA3, 0xBA, 0xEE, (edge * 255.0) as u8); }
-            // dot and arcs, low-left, opening up-right
-            let (dx, dy) = (x as f32 + 0.5 - 11.0, y as f32 + 0.5 - 21.0);
-            let dd = (dx * dx + dy * dy).sqrt();
-            let ang = dy.atan2(dx);
-            let in_arc = |r: f32| (dd - r).abs() < 1.6 && ang < -0.2 && ang > -1.4;
-            if dd < 3.4 || in_arc(8.0) || in_arc(13.0) { c = (0x1B, 0x2F, 0x6E, 255); }
-            let i = ((y * n + x) * 4) as usize;
-            px[i..i + 4].copy_from_slice(&[c.0, c.1, c.2, c.3]);
-        }
-    }
-    Icon::from_rgba(px, n, n).expect("icon")
-}
+/// The tray icon: the Listen logo.
+fn icon() -> Icon { Icon::from_rgba(include_bytes!("../assets/tray32.rgba").to_vec(), 32, 32).expect("icon") }
 
 fn launcher() -> Option<auto_launch::AutoLaunch> {
     let exe = std::env::current_exe().ok()?;
@@ -327,7 +413,7 @@ fn launcher() -> Option<auto_launch::AutoLaunch> {
         return Some(auto_launch::AutoLaunchBuilder::new().set_app_name("Listen").set_app_path(&app.to_string_lossy()).set_use_launch_agent(true).build().ok()?);
     }
     #[allow(unreachable_code)]
-    auto_launch::AutoLaunchBuilder::new().set_app_name("Listen").set_app_path(&exe.to_string_lossy()).build().ok()
+    auto_launch::AutoLaunchBuilder::new().set_app_name("Listen").set_app_path(&exe.to_string_lossy()).set_args(&["--background"]).build().ok()
 }
 fn startup_on() -> bool { launcher().map_or(false, |l| l.is_enabled().unwrap_or(false)) }
 fn set_startup(on: bool) { if let Some(l) = launcher() { let _ = if on { l.enable() } else { l.disable() }; } }
@@ -356,6 +442,35 @@ mod install {
         // an older copy may be running: it's replaced on the next start
         if std::fs::copy(&me, &target).is_err() { return false; }
         std::process::Command::new(&target).spawn().is_ok()
+    }
+    fn ps(script: &str) {
+        use std::os::windows::process::CommandExt;
+        let _ = std::process::Command::new("powershell").args(["-NoProfile", "-NonInteractive", "-Command", script]).creation_flags(0x08000000).status();
+    }
+    fn start_menu() -> Option<PathBuf> { Some(dirs::data_dir()?.join(r"Microsoft\Windows\Start Menu\Programs\Listen.lnk")) }
+    const KEY: &str = r"HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Listen";
+    /// A Start menu entry and a line in Settings > Apps, so it's a normal app you can find and remove.
+    pub fn register() {
+        let (Ok(me), Some(lnk)) = (std::env::current_exe(), start_menu()) else { return };
+        let exe = me.to_string_lossy().replace("'", "''");
+        let v = env!("CARGO_PKG_VERSION");
+        if lnk.exists() && std::fs::read_to_string(me.with_file_name("registered")).ok().as_deref() == Some(v) { return; }
+        let l = lnk.to_string_lossy().replace("'", "''");
+        ps(&format!("$s=(New-Object -ComObject WScript.Shell).CreateShortcut('{l}');$s.TargetPath='{exe}';$s.IconLocation='{exe},0';$s.Description='Type by voice anywhere';$s.Save();            New-Item -Path '{KEY}' -Force | Out-Null;            Set-ItemProperty -Path '{KEY}' -Name DisplayName -Value 'Listen';            Set-ItemProperty -Path '{KEY}' -Name DisplayVersion -Value '{v}';            Set-ItemProperty -Path '{KEY}' -Name Publisher -Value 'Listen';            Set-ItemProperty -Path '{KEY}' -Name DisplayIcon -Value '{exe},0';            Set-ItemProperty -Path '{KEY}' -Name UninstallString -Value '\"{exe}\" --uninstall';            Set-ItemProperty -Path '{KEY}' -Name NoModify -Value 1 -Type DWord;            Set-ItemProperty -Path '{KEY}' -Name NoRepair -Value 1 -Type DWord;            Set-ItemProperty -Path '{KEY}' -Name EstimatedSize -Value 2500 -Type DWord"));
+        let _ = std::fs::write(me.with_file_name("registered"), v);
+    }
+    /// Settings > Apps > Listen > Uninstall: stops it, removes it from start-up, Start and Apps, and deletes the program.
+    pub fn uninstall() {
+        let _ = std::net::TcpStream::connect("127.0.0.1:47391");
+        ps(&format!("Get-Process listen -ErrorAction SilentlyContinue | Where-Object {{ $_.Id -ne {} }} | Stop-Process -Force", std::process::id()));
+        super::set_startup(false);
+        if let Some(l) = start_menu() { let _ = std::fs::remove_file(l); }
+        ps(&format!("Remove-Item -Path '{KEY}' -Recurse -Force -ErrorAction SilentlyContinue"));
+        if let Some(d) = home() {
+            use std::os::windows::process::CommandExt;
+            let d = d.to_string_lossy().to_string();
+            let _ = std::process::Command::new("cmd").args(["/c", &format!("ping -n 3 127.0.0.1 >nul & rmdir /s /q \"{d}\"")]).creation_flags(0x08000000).spawn();
+        }
     }
     trait Same { fn eq_ignore_ascii_case_path(&self, o: &std::path::Path) -> bool; }
     impl Same for std::path::Path {

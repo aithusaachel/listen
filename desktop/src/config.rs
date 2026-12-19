@@ -39,6 +39,12 @@ pub fn words_file() -> PathBuf {
     p
 }
 
+/// Saves the list typed in the window, keeping the explanation at the top of the file.
+pub fn set_words(list: &str) {
+    let body: Vec<&str> = list.split(|c| c == ',' || c == '\n').map(str::trim).filter(|w| !w.is_empty()).collect();
+    let _ = std::fs::write(words_file(), format!("# Names and words Listen should expect, separated by commas or one per line.\n# For example: Dr. Asante, KNUST, Kwame Nkrumah, photosynthesis\n\n{}\n", body.join("\n")));
+}
+
 /// The word list, as one line for the speech engine.
 pub fn words() -> String {
     std::fs::read_to_string(words_file()).unwrap_or_default()

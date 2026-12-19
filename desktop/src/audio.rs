@@ -38,6 +38,7 @@ pub fn start() -> Result<Rec, String> {
             let host = cpal::default_host();
             let dev = host.default_input_device().ok_or("No microphone found")?;
             let cfg = dev.default_input_config().map_err(|e| e.to_string())?;
+            crate::log(&format!("microphone: {} · {} Hz · {} channel(s) · {:?}", dev.name().unwrap_or_default(), cfg.sample_rate().0, cfg.channels(), cfg.sample_format()));
             let ch = cfg.channels() as usize;
             let sr = cfg.sample_rate().0 as f64;
             let fmt = cfg.sample_format();
@@ -101,12 +102,24 @@ fn frame_rms(s: &[f32]) -> Vec<f32> {
     s.chunks(FRAME).map(|c| (c.iter().map(|x| x * x).sum::<f32>() / c.len() as f32).sqrt()).collect()
 }
 
-/// The speech threshold for this recording: a little above its quietest stretch.
+/// The speech threshold for this recording: a little above its quietest stretch, but never so high that quiet
+/// speech counts as silence (if you talk the whole time there's no quiet stretch to measure).
 fn threshold(r: &[f32]) -> f32 {
     let mut v: Vec<f32> = r.to_vec();
     v.sort_by(|a, b| a.partial_cmp(b).unwrap());
-    let floor = v.get(v.len() / 10).copied().unwrap_or(0.0);
-    (floor * 3.0).max(0.008)
+    let floor = v.get(v.len() / 20).copied().unwrap_or(0.0);
+    // some laptop microphones are very quiet (speech at 0.002 or less), so this follows the microphone's own hiss
+    (floor * 3.0).clamp(0.0008, 0.012)
+}
+
+/// Loudness figures for the log: quietest stretch, typical, loudest.
+pub fn stats(s: &[f32]) -> String {
+    let mut r = frame_rms(s);
+    if r.is_empty() { return "empty".into(); }
+    r.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let peak = s.iter().fold(0.0f32, |m, x| m.max(x.abs()));
+    format!("{:.1} s, quiet {:.4}, median {:.4}, loud {:.4}, peak {:.3}, threshold {:.4}{}", s.len() as f32 / RATE as f32,
+        r[r.len() / 20], r[r.len() / 2], r[r.len() * 19 / 20], peak, threshold(&r), if peak == 0.0 { " (all zero: the microphone sent silence)" } else { "" })
 }
 
 /// True if there's any speech in it at all.
@@ -114,7 +127,7 @@ pub fn has_speech(s: &[f32]) -> bool {
     let r = frame_rms(s);
     if r.is_empty() { return false; }
     let t = threshold(&r);
-    r.iter().filter(|x| **x > t).count() >= 8 // at least 160 ms above the threshold
+    r.iter().filter(|x| **x > t * 1.5).count() >= 6 // at least 120 ms clearly above the microphone's own hiss
 }
 
 /// True if the last `ms` milliseconds were quiet: a good place to cut a piece off while you're still talking.
@@ -133,20 +146,23 @@ pub fn prepare(s: &[f32]) -> Vec<f32> {
     let t = threshold(&r);
     let speech: Vec<bool> = r.iter().map(|x| *x > t).collect();
     let (Some(first), Some(last)) = (speech.iter().position(|b| *b), speech.iter().rposition(|b| *b)) else { return vec![] };
-    let pad = 10; // 200 ms either side
+    let pad = 15; // 300 ms either side
     let (a, b) = (first.saturating_sub(pad), (last + pad + 1).min(r.len()));
     let mut out = Vec::with_capacity((b - a) * FRAME);
     let mut quiet = 0;
     for f in a..b {
         quiet = if speech[f] { 0 } else { quiet + 1 };
-        if quiet > 20 { continue; } // pauses over 0.4 s are cut short
+        if quiet > 40 { continue; } // only pauses over 0.8 s are cut short
         let end = ((f + 1) * FRAME).min(s.len());
         out.extend_from_slice(&s[f * FRAME..end]);
     }
-    let peak = out.iter().fold(0.0f32, |m, x| m.max(x.abs()));
-    if peak > 0.0 && peak < 0.5 {
-        let g = (0.7 / peak).min(8.0);
-        for x in out.iter_mut() { *x *= g; }
+    // bring the speech up to a normal level (a quiet microphone can need 40 times), gently capping any clicks
+    let mut fr = frame_rms(&out);
+    fr.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let loud = fr.get(fr.len() * 9 / 10).copied().unwrap_or(0.0);
+    if loud > 0.0 {
+        let g = (0.1 / loud).clamp(1.0, 40.0);
+        for x in out.iter_mut() { let y = *x * g; *x = if y.abs() > 0.9 { y.signum() * (0.9 + (y.abs() - 0.9).min(1.0) * 0.08) } else { y }; }
     }
     out
 }

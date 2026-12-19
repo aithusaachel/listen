@@ -67,6 +67,21 @@ fn on_key(code: u32, down: bool) {
 
 pub fn hotkeys() -> &'static [Hotkey] { imp::HOTKEYS }
 
+/// The title of the window in front, for the log (so a paste into the wrong place can be seen).
+pub fn front_app() -> String {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowTextW};
+        let mut b = [0u16; 120];
+        let n = GetWindowTextW(GetForegroundWindow(), b.as_mut_ptr(), 120);
+        let t = String::from_utf16_lossy(&b[..n.max(0) as usize]);
+        // only the app's name (the part after the last dash), never the document title
+        return t.rsplit(" - ").next().unwrap_or("").chars().take(40).collect();
+    }
+    #[allow(unreachable_code)]
+    String::from("the app in front")
+}
+
 /// Presses Ctrl+V (Cmd+V on a Mac) in whatever app is in front.
 pub fn paste() {
     SYNTHETIC.store(true, Ordering::Relaxed);

@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Listen</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,100..900&display=swap">
+<style>
+  :root {
+    --paper: #E6ECF8; --paper-2: #D5DFF3; --card: #F6F8FD; --field: #A3BAEE; --field-2: #B7C9F1;
+    --ink: #1B2F6E; --ink-2: #2D4590; --mute: #5A70AA; --line: #C6D3EE; --tone: #7393E3; --mark: rgba(255, 215, 90, .62);
+    --ui: 'Archivo', 'Segoe UI', system-ui, sans-serif; --ease: cubic-bezier(.32, .72, 0, 1); --pop: cubic-bezier(.34, 1.56, .64, 1);
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--paper); color: var(--ink); font: 400 15px/1.45 var(--ui); font-stretch: 87.5%; -webkit-font-smoothing: antialiased; }
+  body { padding: 20px 22px 22px; user-select: none; }
+  ::-webkit-scrollbar { width: 10px; } ::-webkit-scrollbar-thumb { background: var(--line); border-radius: 10px; border: 3px solid var(--paper); }
+  button, select, textarea { font: inherit; color: inherit; }
+  .top { display: flex; align-items: center; gap: 10px; }
+  .wm { font: 800 26px/1 var(--ui); font-stretch: 75%; letter-spacing: -.05em; }
+  .state { margin-left: auto; display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0 14px; border-radius: 999px; background: var(--card); font-weight: 600; font-size: 13.5px; }
+  .state i { width: 8px; height: 8px; border-radius: 50%; background: #3FA36B; }
+  .state.busy i { background: #E0A400; }
+  h1 { margin: 18px 0 0; font: 600 40px/.92 var(--ui); font-stretch: 75%; letter-spacing: -.03em; }
+  h1 em { font-style: normal; color: var(--tone); }
+  kbd { display: inline-block; font: 700 .8em/1 var(--ui); padding: .14em .36em .18em; border-radius: .22em; background: var(--field); color: var(--ink); letter-spacing: 0; vertical-align: .08em; }
+  .lede { margin: 10px 0 0; max-width: 34em; font-size: 14.5px; color: var(--ink-2); }
+  .try { margin-top: 16px; position: relative; }
+  .try textarea { width: 100%; height: 78px; resize: none; border: 0; outline: 0; border-radius: 22px; padding: 13px 16px; background: #fff; box-shadow: 0 22px 44px -30px rgba(16, 30, 77, .5); font-size: 15.5px; line-height: 1.4; user-select: text; }
+  .try textarea::placeholder { color: #9AADD9; }
+  .try textarea:focus { box-shadow: 0 0 0 2px var(--tone), 0 22px 44px -30px rgba(16, 30, 77, .5); }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 14px; }
+  .card { background: var(--card); border-radius: 20px; padding: 13px 15px; }
+  .card h2 { margin: 0 0 8px; font: 600 12px/1 var(--ui); letter-spacing: .06em; text-transform: uppercase; color: var(--mute); }
+  .wide { grid-column: 1 / -1; }
+  select { width: 100%; height: 40px; border: 0; border-radius: 999px; padding: 0 14px; background: var(--paper-2); font-weight: 600; cursor: pointer; }
+  .seg { display: flex; flex-wrap: wrap; gap: 6px; }
+  .seg button { height: 36px; padding: 0 14px; border: 0; border-radius: 999px; background: var(--paper-2); font-weight: 600; cursor: pointer; transition: background-color .2s, color .2s, transform .4s var(--pop); }
+  .seg button:active { transform: scale(.95); }
+  .seg button[aria-pressed='true'] { background: var(--ink); color: var(--paper); }
+  .words { width: 100%; height: 58px; resize: none; border: 0; outline: 0; border-radius: 14px; padding: 10px 12px; background: #fff; font-size: 14.5px; user-select: text; }
+  .words:focus { box-shadow: 0 0 0 2px var(--tone); }
+  .mic { display: flex; align-items: center; gap: 12px; }
+  .meter { flex: 1; height: 10px; border-radius: 999px; background: var(--paper-2); overflow: hidden; }
+  .meter i { display: block; height: 100%; width: 0; border-radius: 999px; background: var(--ink); transition: width .08s linear; }
+  .duo { display: inline-flex; align-items: center; border: 0; background: none; padding: 0; cursor: pointer; }
+  .duo .r { width: 38px; height: 38px; border-radius: 50%; display: grid; place-items: center; background: var(--ink); color: var(--paper); font-weight: 700; transition: transform .6s var(--pop); }
+  .duo .p { height: 38px; display: inline-flex; align-items: center; padding: 0 16px; border-radius: 999px; background: var(--ink); color: var(--paper); font: 700 15.5px/1 var(--ui); font-stretch: 80%; transition: transform .6s var(--pop); }
+  .duo:hover .r { transform: rotate(-20deg); }
+  .duo:hover .p { transform: translateX(3px); }
+  .note { margin: 8px 0 0; font-size: 13.5px; color: var(--mute); min-height: 1.3em; }
+  .note.good { color: #2E7D52; font-weight: 600; }
+  .note.bad { color: #A2541A; font-weight: 600; }
+  .row { display: flex; align-items: center; gap: 10px; }
+  .sw { position: relative; width: 46px; height: 28px; flex: none; border-radius: 999px; background: var(--paper-2); border: 0; cursor: pointer; transition: background-color .25s; }
+  .sw::after { content: ''; position: absolute; left: 3px; top: 3px; width: 22px; height: 22px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(16, 30, 77, .3); transition: transform .45s var(--pop); }
+  .sw[aria-pressed='true'] { background: var(--ink); }
+  .sw[aria-pressed='true']::after { transform: translateX(18px); }
+  .recent { display: grid; gap: 6px; }
+  .recent button { text-align: left; border: 0; border-radius: 14px; padding: 10px 12px; background: #fff; cursor: pointer; font-size: 14.5px; display: flex; gap: 10px; }
+  .recent button span { flex: 1; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+  .recent button b { font-size: 12.5px; color: var(--mute); font-weight: 600; white-space: nowrap; }
+  .recent .empty { color: var(--mute); font-size: 14px; }
+  .foot { display: flex; align-items: center; gap: 14px; margin-top: 18px; font-size: 13.5px; color: var(--mute); }
+  .foot a { color: var(--ink); font-weight: 600; text-decoration: underline; text-decoration-color: var(--tone); text-underline-offset: 3px; cursor: pointer; }
+  .foot .sp { flex: 1; }
+</style>
+</head>
+<body>
+  <div class="top">
+    <span class="wm">listen</span>
+    <span class="state" id="state"><i></i><span id="stateText">Ready</span></span>
+  </div>
+  <h1>Hold <kbd id="key1">Ctrl + Win</kbd>, speak, <em>let go.</em></h1>
+  <p class="lede">The words appear wherever your cursor is: WhatsApp, Gmail, Word, your browser. Tap the key twice to talk without holding it; tap once more to finish, or Esc to throw it away.</p>
+
+  <div class="try">
+    <textarea id="try" placeholder="Try it here: click in this box, hold the key and say something."></textarea>
+  </div>
+
+  <div class="grid">
+    <div class="card wide">
+      <h2>Microphone</h2>
+      <div class="mic">
+        <div class="meter"><i id="meter"></i></div>
+        <button class="duo" id="micTest"><span class="r">●</span><span class="p">Check my microphone</span></button>
+      </div>
+      <p class="note" id="micNote">Press the button and say a few words.</p>
+    </div>
+    <div class="card">
+      <h2>Hotkey</h2>
+      <select id="hotkey"></select>
+    </div>
+    <div class="card">
+      <h2>Language</h2>
+      <select id="lang"></select>
+    </div>
+    <div class="card wide">
+      <h2>Style</h2>
+      <div class="seg" id="modes"></div>
+    </div>
+    <div class="card wide">
+      <h2>Names and words to expect</h2>
+      <textarea class="words" id="words" placeholder="e.g. Dr. Asante, KNUST, Kwame Nkrumah, photosynthesis"></textarea>
+    </div>
+    <div class="card wide">
+      <h2>Just now</h2>
+      <div class="recent" id="recent"><p class="empty">What you say will show here too, so you can copy it again.</p></div>
+    </div>
+  </div>
+
+  <div class="foot">
+    <div class="row"><button class="sw" id="startup" aria-pressed="false" aria-label="Start with my computer"></button> Start with my computer</div>
+    <span class="sp"></span>
+    <a id="help">Help</a>
+    <a id="quit">Quit Listen</a>
+  </div>
+
+<script>
+  const $ = id => document.getElementById(id)
+  const send = (cmd, value) => window.ipc.postMessage(JSON.stringify({ cmd, value: value ?? '' }))
+  let state = null
+  window.listen = {
+    // the whole state, from the app
+    set(s) {
+      state = s
+      $('key1').textContent = s.hotkey
+      $('hotkey').innerHTML = s.hotkeys.map(h => `<option${h === s.hotkey ? ' selected' : ''}>${h}</option>`).join('')
+      $('lang').innerHTML = s.langs.map(([k, n]) => `<option value="${k}"${k === s.language ? ' selected' : ''}>${n}</option>`).join('')
+      $('modes').innerHTML = s.modes.map(([k, n]) => `<button data-k="${k}" aria-pressed="${k === s.mode}">${n}</button>`).join('')
+      if (document.activeElement !== $('words')) $('words').value = s.words
+      $('startup').setAttribute('aria-pressed', String(s.startup))
+      $('recent').innerHTML = s.recent.length
+        ? s.recent.map((r, i) => `<button data-i="${i}"><span></span><b>Copy</b></button>`).join('')
+        : '<p class="empty">What you say will show here too, so you can copy it again.</p>'
+      s.recent.forEach((r, i) => { const b = $('recent').querySelector(`[data-i="${i}"] span`); if (b) b.textContent = r })
+    },
+    status(text, busy) { $('stateText').textContent = text; $('state').classList.toggle('busy', !!busy) },
+    level(v) { $('meter').style.width = Math.min(100, Math.round(Math.sqrt(v * 40) * 100)) + '%' },
+    mic(text, kind) { const n = $('micNote'); n.textContent = text; n.className = 'note ' + (kind || '') },
+  }
+  $('hotkey').onchange = e => send('hotkey', e.target.value)
+  $('lang').onchange = e => send('language', e.target.value)
+  $('modes').onclick = e => { const b = e.target.closest('button'); if (b) send('mode', b.dataset.k) }
+  $('words').onchange = e => send('words', e.target.value)
+  $('startup').onclick = () => send('startup', $('startup').getAttribute('aria-pressed') !== 'true' ? '1' : '0')
+  $('micTest').onclick = () => send('mictest')
+  $('recent').onclick = e => { const b = e.target.closest('button'); if (b) { send('copy', b.dataset.i); b.querySelector('b').textContent = 'Copied' } }
+  $('help').onclick = () => send('help')
+  $('quit').onclick = () => send('quit')
+  document.addEventListener('contextmenu', e => { if (!e.target.closest('textarea')) e.preventDefault() })
+  send('ready')
+</script>
+</body>
+</html>

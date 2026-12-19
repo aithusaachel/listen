@@ -28,7 +28,7 @@ export function Desktop() {
       {ready && (
         <div className="desk-ready" role="status">
           <b>Listen is running.</b> Hold <kbd>{KEY[os]}</kbd>, speak, and let go. The text appears wherever your cursor is.
-          It's in the tray (by the clock) if you need it.
+          Open Listen from the Start menu, or click its icon by the clock, any time.
         </div>
       )}
       <h1 className="say-h">Speak anywhere. <em>I'll type it.</em></h1>
@@ -47,7 +47,7 @@ export function Desktop() {
         {os === 'windows' && (
           <ol>
             <li>Open <b>Listen-Windows.exe</b>. Windows may say <i>"Windows protected your PC"</i>, because the app is new and not yet signed: click <b>More info</b>, then <b>Run anyway</b>.</li>
-            <li>That's all. Listen puts itself in your programs, starts with your computer, and sits in the tray by the clock.</li>
+            <li>That's all. Listen installs itself (it's in your Start menu and in Settings › Apps like any app), opens its window so you can check your microphone, and starts with your computer.</li>
           </ol>
         )}
         {os === 'mac' && (
@@ -72,7 +72,7 @@ export function Desktop() {
           <li><b>Hold {KEY[os]}</b>, speak, let go. A small pill at the bottom of the screen shows it's listening.</li>
           <li><b>Tap it twice</b> to keep listening without holding. Tap once more to finish, or <b>Esc</b> to throw it away.</li>
           <li>Say <i>"new line"</i>, <i>"full stop"</i> or <i>"scratch that"</i> and it's done for you.</li>
-          <li>In the tray menu: change the key, the style (Tidy, As I said it, Shorter, Warmer, More formal), the language, and add <b>names and words to expect</b> so they're spelled right.</li>
+          <li>Open <b>Listen</b> from the Start menu (or click its icon by the clock) to change the key, the style (Tidy, As I said it, Shorter, Warmer, More formal) and the language, check your microphone, and add <b>names and words to expect</b> so they're spelled right.</li>
           <li>Your clipboard is put back after each paste. Nothing is kept on our servers.</li>
         </ul>
       </section>

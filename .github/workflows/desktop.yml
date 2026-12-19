@@ -45,7 +45,7 @@ jobs:
 
       - name: Linux libraries
         if: matrix.name == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libayatana-appindicator3-dev libasound2-dev libx11-dev libxtst-dev libxi-dev libxdo-dev libssl-dev pkg-config cmake
+        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libayatana-appindicator3-dev libasound2-dev libx11-dev libxtst-dev libxi-dev libxdo-dev libssl-dev libwebkit2gtk-4.1-dev pkg-config cmake
 
       - name: Build (Windows)
         if: matrix.name == 'Windows'

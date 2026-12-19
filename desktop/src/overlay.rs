@@ -1,6 +1,7 @@
 //! The small pill near the bottom of the screen while you speak. Drawn by hand into a tiny window that
 //! never takes the focus, so the text still lands in the app you were typing in.
 
+#![allow(dead_code)]
 use std::num::NonZeroU32;
 use std::rc::Rc;
 use tao::dpi::{LogicalSize, PhysicalPosition};
@@ -8,7 +9,7 @@ use tao::event_loop::EventLoopWindowTarget;
 use tao::window::{Window, WindowBuilder};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Look { Hidden, Listening, HandsFree, Working, Error }
+pub enum Look { Hidden, Listening, HandsFree, Working, Done, Error }
 
 const W: f64 = 132.0;
 const H: f64 = 40.0;
@@ -24,6 +25,7 @@ pub struct Overlay {
     pub look: Look,
     bars: [f32; 7],
     t: f32,
+    until: Option<std::time::Instant>,
 }
 
 impl Overlay {
@@ -51,10 +53,20 @@ impl Overlay {
         }
         let ctx = softbuffer::Context::new(window.clone()).expect("draw context");
         let surface = softbuffer::Surface::new(&ctx, window.clone()).expect("draw surface");
-        Overlay { window, surface, _ctx: ctx, look: Look::Hidden, bars: [0.0; 7], t: 0.0 }
+        Overlay { window, surface, _ctx: ctx, look: Look::Hidden, bars: [0.0; 7], t: 0.0, until: None }
     }
 
-    pub fn set(&mut self, look: Look) {
+    pub fn active(&self) -> bool { self.look != Look::Hidden }
+    pub fn tick(&mut self, level: f32) {
+        if let Some(u) = self.until { if std::time::Instant::now() > u { self.until = None; self.set(Look::Hidden, ""); return; } }
+        self.draw(level);
+    }
+    pub fn set(&mut self, look: Look, _msg: &str) {
+        self.until = match look {
+            Look::Done => Some(std::time::Instant::now() + std::time::Duration::from_millis(700)),
+            Look::Error => Some(std::time::Instant::now() + std::time::Duration::from_millis(2500)),
+            _ => None,
+        };
         if look == self.look { return; }
         let was = self.look;
         self.look = look;
@@ -152,7 +164,7 @@ impl Overlay {
                 rect(&mut buf, w, h, wf / 2.0 - 2.0 * s, hf / 2.0 - 9.0 * s, 4.0 * s, 12.0 * s, PAPER);
                 disc(&mut buf, w, h, wf / 2.0, hf / 2.0 + 8.0 * s, 2.2 * s, PAPER);
             }
-            Look::Hidden => {}
+            Look::Done | Look::Hidden => {}
         }
         let _ = buf.present();
     }
